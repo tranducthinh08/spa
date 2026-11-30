@@ -8,6 +8,7 @@ import {
   isPastVNDateTime,
   shiftVNDateString,
 } from "@/shared/lib/utils";
+import { useVNClockMs } from "@/shared/lib/use-vn-clock";
 
 export const WIZARD_SLOTS_MORNING = ["09:00", "10:30"];
 export const WIZARD_SLOTS_AFTERNOON = ["13:30", "15:00", "16:30"];
@@ -46,7 +47,7 @@ interface Step3Props {
   onSelectRoom: (id: string) => void;
   serviceRequiresAiCabin?: boolean;
   durationMinutes?: number;
-  nowMs?: number;
+  nowMs?: number | null;
   busySlots?: {
     therapistBusy: BusyInterval[];
     roomBusy: BusyInterval[];
@@ -69,9 +70,12 @@ export function BookingWizardStep3DateTime({
   nowMs,
   busySlots,
 }: Step3Props) {
-  const effectiveNow = nowMs ?? Date.now();
+  const clockNowMs = useVNClockMs();
+  const effectiveNow = nowMs !== undefined ? nowMs : clockNowMs;
   // Generate next 6 days strictly in Vietnam timezone (UTC+7)
-  const todayStr = getVNDateString(new Date(effectiveNow));
+  const todayStr = getVNDateString(
+    effectiveNow !== null ? new Date(effectiveNow) : undefined
+  );
   const days = Array.from({ length: 6 }, (_, i) => {
     const dateStr = shiftVNDateString(todayStr, i);
     const d = new Date(`${dateStr}T12:00:00+07:00`);
@@ -83,9 +87,11 @@ export function BookingWizardStep3DateTime({
     return { dateStr, dayName, displayDate };
   });
 
-  const allSlotsPast = WIZARD_ALL_SLOTS.every((slot) =>
-    isPastVNDateTime(buildVNDateTime(selectedDate, slot), effectiveNow)
-  );
+  const allSlotsPast =
+    effectiveNow !== null &&
+    WIZARD_ALL_SLOTS.every((slot) =>
+      isPastVNDateTime(buildVNDateTime(selectedDate, slot), effectiveNow)
+    );
 
   const getSlotConflictReason = (slot: string): string | null => {
     if (!busySlots) return null;
@@ -110,7 +116,9 @@ export function BookingWizardStep3DateTime({
       <span className="text-[11px] font-medium text-[#775A19] w-12 shrink-0">{label}:</span>
       <div className="flex flex-wrap gap-2">
         {slots.map((slot) => {
-          const isPast = isPastVNDateTime(buildVNDateTime(selectedDate, slot), effectiveNow);
+          const isPast =
+            effectiveNow !== null &&
+            isPastVNDateTime(buildVNDateTime(selectedDate, slot), effectiveNow);
           const conflictReason = isPast ? "Khung giờ này đã trôi qua" : getSlotConflictReason(slot);
           const isBusy = !isPast && Boolean(conflictReason);
           const isDisabled = isPast || isBusy;

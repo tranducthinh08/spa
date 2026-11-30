@@ -39,7 +39,7 @@ export function DispatchDateStrip({
           <ChevronLeft className="w-4 h-4" />
         </button>
 
-        <div className="flex-1 grid grid-cols-7 gap-1.5 overflow-x-auto min-w-0">
+        <div className="flex-1 flex sm:grid sm:grid-cols-7 gap-1.5 overflow-x-auto min-w-0 pb-0.5 sm:pb-0">
           {weekDays.map((day) => {
             const count = dateCounts[day.dateStr] || {
               total: 0,
@@ -54,7 +54,7 @@ export function DispatchDateStrip({
                 key={day.dateStr}
                 type="button"
                 onClick={() => onSelectDate(day.dateStr)}
-                className={`min-w-[78px] px-2 py-2 rounded-xl border text-center transition-all flex flex-col items-center justify-center gap-1 ${
+                className={`shrink-0 w-[72px] sm:w-auto sm:min-w-0 px-2 py-2 rounded-xl border text-center transition-all flex flex-col items-center justify-center gap-1 ${
                   isSelected
                     ? "bg-[#1B3B2B] text-[#FED488] border-[#C5A059] shadow-sm"
                     : isToday

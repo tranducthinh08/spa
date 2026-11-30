@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Sparkles, Crown, AlertCircle, AlertTriangle, Building2, Clock } from "lucide-react";
 import {
   buildVNDateTime,
@@ -11,6 +11,7 @@ import {
   isPastVNDate,
   isPastVNDateTime,
 } from "@/shared/lib/utils";
+import { useVNClockMs } from "@/shared/lib/use-vn-clock";
 
 interface TimelineRoom {
   id: string;
@@ -146,23 +147,18 @@ export function TimelineGanttMatrix({
     [activeInProgressRoomIds]
   );
 
-  const [nowMs, setNowMs] = useState<number | null>(null);
-  const [pastSlotNotice, setPastSlotNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    setPastSlotNotice(null);
-  }, [selectedDate]);
+  const nowMs = useVNClockMs();
+  const [pastSlotNoticeState, setPastSlotNoticeState] = useState<{
+    date: string;
+    message: string;
+  } | null>(null);
+  const pastSlotNotice =
+    pastSlotNoticeState?.date === selectedDate ? pastSlotNoticeState.message : null;
 
   const nowDate = nowMs !== null ? new Date(nowMs) : null;
-  const todayVN = nowDate ? getVNDateString(nowDate) : getVNDateString();
-  const isPastDay = isPastVNDate(selectedDate, nowDate || new Date());
-  const isToday = selectedDate === todayVN;
+  const todayVN = nowDate ? getVNDateString(nowDate) : null;
+  const isPastDay = todayVN !== null && isPastVNDate(selectedDate, nowDate!);
+  const isToday = todayVN !== null && selectedDate === todayVN;
   const nowMinutes = isToday && nowDate ? getVNMinutesFromMidnight(nowDate) : -1;
   const nowPercent =
     isToday && nowMinutes >= START_MINUTES && nowMinutes <= END_MINUTES
@@ -268,12 +264,13 @@ export function TimelineGanttMatrix({
             const mm = String(snappedMinutes % 60).padStart(2, "0");
             const slotStr = `${hh}:${mm}`;
             if (isPastVNDateTime(buildVNDateTime(selectedDate, slotStr), Date.now())) {
-              setPastSlotNotice(
-                `Khung giờ ${slotStr} ngày ${formatDateVN(`${selectedDate}T12:00:00+07:00`)} đã trôi qua, không thể xếp lịch mới.`
-              );
+              setPastSlotNoticeState({
+                date: selectedDate,
+                message: `Khung giờ ${slotStr} ngày ${formatDateVN(`${selectedDate}T12:00:00+07:00`)} đã trôi qua, không thể xếp lịch mới.`,
+              });
               return;
             }
-            setPastSlotNotice(null);
+            setPastSlotNoticeState(null);
             onQuickBookSlot(room, slotStr);
           }}
         >
@@ -512,7 +509,7 @@ export function TimelineGanttMatrix({
           </span>
           <button
             type="button"
-            onClick={() => setPastSlotNotice(null)}
+            onClick={() => setPastSlotNoticeState(null)}
             className="text-amber-700 hover:text-amber-950 font-semibold shrink-0"
           >
             Đóng

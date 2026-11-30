@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { X, CheckCircle2, Sparkles, Receipt, ArrowRight } from "lucide-react";
 import { createBookingAction } from "@/features/booking/actions/booking-actions";
@@ -12,6 +12,8 @@ import {
   pickFirstFutureSlot,
   shiftVNDateString,
 } from "@/shared/lib/utils";
+import { useVNClockMs } from "@/shared/lib/use-vn-clock";
+import { ModalPortal } from "@/shared/components/modal-portal";
 
 const MODAL_TIME_OPTIONS = ["09:00", "10:30", "13:30", "14:00", "15:00", "16:30", "18:00", "19:00"];
 
@@ -36,7 +38,7 @@ export function PlumeriaBookingModal({
   rooms,
   canAccessPos = false,
 }: BookingModalProps) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const clockNowMs = useVNClockMs();
   const initialSchedule = useMemo(() => {
     const today = getVNDateString();
     const firstFutureToday = pickFirstFutureSlot(today, MODAL_TIME_OPTIONS);
@@ -83,19 +85,13 @@ export function PlumeriaBookingModal({
     ? selectedRoomId
     : branchRooms[0]?.id || "";
 
-  useEffect(() => {
-    if (!isOpen) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [isOpen]);
-
-  const todayVN = getVNDateString(new Date(nowMs));
-  const hasFutureSlotOnDate = MODAL_TIME_OPTIONS.some(
-    (t) => !isPastVNDateTime(buildVNDateTime(selectedDate, t), nowMs)
-  );
+  const todayVN = clockNowMs !== null ? getVNDateString(new Date(clockNowMs)) : undefined;
+  const hasFutureSlotOnDate =
+    clockNowMs === null ||
+    MODAL_TIME_OPTIONS.some((t) => !isPastVNDateTime(buildVNDateTime(selectedDate, t), clockNowMs));
   const isSelectedTimePast =
-    !selectedTime || isPastVNDateTime(buildVNDateTime(selectedDate, selectedTime), nowMs);
+    !selectedTime ||
+    (clockNowMs !== null && isPastVNDateTime(buildVNDateTime(selectedDate, selectedTime), clockNowMs));
 
   if (!isOpen) return null;
 
@@ -138,7 +134,8 @@ export function PlumeriaBookingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
       <div className="bg-[#FAF7F2] rounded-3xl max-w-xl w-full border border-[#C5A059]/40 shadow-2xl overflow-hidden relative max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="px-6 py-4 bg-[#1B3B2B] text-white flex items-center justify-between border-b border-[#C5A059]/30">
@@ -243,12 +240,13 @@ export function PlumeriaBookingModal({
                     onChange={(e) => {
                       const nextDate = e.target.value;
                       setSelectedDate(nextDate);
+                      const currentNow = clockNowMs ?? Date.now();
                       if (
                         nextDate &&
                         (!selectedTime ||
-                          isPastVNDateTime(buildVNDateTime(nextDate, selectedTime), nowMs))
+                          isPastVNDateTime(buildVNDateTime(nextDate, selectedTime), currentNow))
                       ) {
-                        setSelectedTime(pickFirstFutureSlot(nextDate, MODAL_TIME_OPTIONS, nowMs));
+                        setSelectedTime(pickFirstFutureSlot(nextDate, MODAL_TIME_OPTIONS, currentNow));
                       }
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
@@ -265,7 +263,9 @@ export function PlumeriaBookingModal({
                       <option value="">Hôm nay đã hết khung giờ nhận lịch</option>
                     )}
                     {MODAL_TIME_OPTIONS.map((t) => {
-                      const isPast = isPastVNDateTime(buildVNDateTime(selectedDate, t), nowMs);
+                      const isPast =
+                        clockNowMs !== null &&
+                        isPastVNDateTime(buildVNDateTime(selectedDate, t), clockNowMs);
                       return (
                         <option key={t} value={t} disabled={isPast}>
                           {t}
@@ -376,5 +376,6 @@ export function PlumeriaBookingModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

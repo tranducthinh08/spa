@@ -18,6 +18,8 @@ import {
   pickFirstFutureSlot,
   shiftVNDateString,
 } from "@/shared/lib/utils";
+import { useVNClockMs } from "@/shared/lib/use-vn-clock";
+import { ModalPortal } from "@/shared/components/modal-portal";
 
 interface QuickDispatchModalProps {
   isOpen: boolean;
@@ -69,7 +71,7 @@ export function QuickDispatchModal({
     return branches[0]?.id || "";
   };
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const clockNowMs = useVNClockMs();
   const initialSchedule = useMemo(() => {
     const today = getVNDateString();
     const baseDate =
@@ -128,13 +130,6 @@ export function QuickDispatchModal({
   const effectiveRoomId = branchRooms.some((r) => r.id === roomId)
     ? roomId
     : branchRooms[0]?.id || "";
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || !date || (!effectiveTherapistId && !effectiveRoomId)) return;
@@ -229,16 +224,19 @@ export function QuickDispatchModal({
     onClose();
   };
 
-  const todayVN = getVNDateString(new Date(nowMs));
-  const hasFutureSlotOnDate = TIME_OPTIONS.some(
-    (t) => !isPastVNDateTime(buildVNDateTime(date, t), nowMs)
-  );
-  const isSelectedTimePast = !time || isPastVNDateTime(buildVNDateTime(date, time), nowMs);
+  const todayVN = clockNowMs !== null ? getVNDateString(new Date(clockNowMs)) : undefined;
+  const hasFutureSlotOnDate =
+    clockNowMs === null ||
+    TIME_OPTIONS.some((t) => !isPastVNDateTime(buildVNDateTime(date, t), clockNowMs));
+  const isSelectedTimePast =
+    !time ||
+    (clockNowMs !== null && isPastVNDateTime(buildVNDateTime(date, time), clockNowMs));
   const durationMins = selectedService?.durationMinutes || 90;
   const matchingPackages = customerPackages.filter((p) => p.serviceId === serviceId);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+    <ModalPortal>
+      <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
       <div className="bg-[#FAF7F2] rounded-3xl max-w-xl w-full border border-[#C5A059]/40 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="px-6 py-4 bg-[#1B3B2B] text-white flex items-center justify-between border-b border-[#C5A059]/30">
           <div className="flex items-center gap-2">
@@ -306,11 +304,12 @@ export function QuickDispatchModal({
                 onChange={(e) => {
                   const nextDate = e.target.value;
                   setDate(nextDate);
+                  const currentNow = clockNowMs ?? Date.now();
                   if (
                     nextDate &&
-                    (!time || isPastVNDateTime(buildVNDateTime(nextDate, time), nowMs))
+                    (!time || isPastVNDateTime(buildVNDateTime(nextDate, time), currentNow))
                   ) {
-                    setTime(pickFirstFutureSlot(nextDate, TIME_OPTIONS, nowMs));
+                    setTime(pickFirstFutureSlot(nextDate, TIME_OPTIONS, currentNow));
                   }
                 }}
                 className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
@@ -331,7 +330,9 @@ export function QuickDispatchModal({
                   <option value="">Hôm nay đã hết khung giờ nhận lịch</option>
                 )}
                 {TIME_OPTIONS.map((t) => {
-                  const isPast = isPastVNDateTime(buildVNDateTime(date, t), nowMs);
+                  const isPast =
+                    clockNowMs !== null &&
+                    isPastVNDateTime(buildVNDateTime(date, t), clockNowMs);
                   return (
                     <option key={t} value={t} disabled={isPast}>
                       {t}
@@ -529,5 +530,6 @@ export function QuickDispatchModal({
         </form>
       </div>
     </div>
+    </ModalPortal>
   );
 }

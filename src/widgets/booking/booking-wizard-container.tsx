@@ -23,6 +23,7 @@ import {
   pickFirstFutureSlot,
   shiftVNDateString,
 } from "@/shared/lib/utils";
+import { useVNClockMs } from "@/shared/lib/use-vn-clock";
 
 interface WizardProps {
   branches: Array<any>;
@@ -92,7 +93,7 @@ export function BookingWizardContainer({
   );
 
   // Step 3 state
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useVNClockMs();
   const initialSchedule = useMemo(() => {
     const today = getVNDateString();
     const firstFutureToday = pickFirstFutureSlot(today, WIZARD_ALL_SLOTS);
@@ -110,12 +111,6 @@ export function BookingWizardContainer({
     therapistBusy: Array<{ startTime: string; endTime: string }>;
     roomBusy: Array<{ startTime: string; endTime: string }>;
   }>({ therapistBusy: [], roomBusy: [] });
-
-  useEffect(() => {
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
 
   // Step 4 state
   const [customerName, setCustomerName] = useState(initialCustomerName);
@@ -228,6 +223,21 @@ export function BookingWizardContainer({
 
   const handleNext = () => {
     setErrorMessage(null);
+    if (currentStep === 2) {
+      const currentNow = Date.now();
+      if (
+        !selectedTimeSlot ||
+        isPastVNDateTime(buildVNDateTime(selectedDate, selectedTimeSlot), currentNow)
+      ) {
+        const nextSlot = pickFirstFutureSlot(selectedDate, WIZARD_ALL_SLOTS, currentNow);
+        if (nextSlot) {
+          setSelectedTimeSlot(nextSlot);
+        } else {
+          setSelectedDate(shiftVNDateString(getVNDateString(new Date(currentNow)), 1));
+          setSelectedTimeSlot(WIZARD_ALL_SLOTS[0]);
+        }
+      }
+    }
     if (currentStep === 3) {
       if (!effectiveTherapistId || !effectiveRoomId) {
         setErrorMessage("Vui lòng chọn Chuyên viên Ngự Y và Phòng/Cabin khả dụng tại cơ sở này.");
