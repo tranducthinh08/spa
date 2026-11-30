@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Sparkles, Clock, Crown, Check, Search, CreditCard } from "lucide-react";
+import { Sparkles, Clock, Crown, Search, CreditCard } from "lucide-react";
 import { formatVND } from "@/shared/lib/utils";
 
 interface Step2Props {
@@ -136,27 +136,36 @@ export function BookingWizardStep2Service({
       {/* Tab 2: Redeem Active Package */}
       {activeTab === "REDEEM_PACKAGE" && (
         <div className="space-y-3">
-          {customerPackages.length === 0 ? (
-            <div className="p-6 rounded-2xl bg-white border border-[#E5E2DD] text-center space-y-3">
-              <CreditCard className="w-8 h-8 text-[#775A19] mx-auto" />
-              <div className="text-xs text-[#424843] max-w-sm mx-auto">
-                Chưa nhận diện thẻ liệu trình. Quý khách vui lòng nhập số điện thoại đăng ký gói để hệ thống tải danh sách thẻ:
+          {onSearchPhonePackages && (
+            <div className="p-3 rounded-2xl bg-white border border-[#E5E2DD] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-[#424843]">
+                <Search className="w-4 h-4 text-[#775A19] shrink-0" />
+                <span>Tra cứu thẻ liệu trình theo số điện thoại:</span>
               </div>
-              <div className="flex items-center justify-center gap-2 max-w-xs mx-auto">
+              <div className="flex items-center gap-2">
                 <input
                   type="text"
                   placeholder="Nhập SĐT (e.g. 0988776655)"
                   value={phoneQuery}
                   onChange={(e) => setPhoneQuery(e.target.value)}
-                  className="px-3 py-1.5 rounded-xl border border-[#E5E2DD] text-xs text-[#1C1C19] w-full"
+                  className="px-3 py-1.5 rounded-xl border border-[#E5E2DD] text-xs text-[#1C1C19] w-44"
                 />
                 <button
                   type="button"
-                  onClick={() => onSearchPhonePackages && onSearchPhonePackages(phoneQuery)}
+                  onClick={() => onSearchPhonePackages(phoneQuery)}
                   className="px-3 py-1.5 rounded-xl bg-[#1B3B2B] text-[#FED488] text-xs font-semibold whitespace-nowrap"
                 >
                   Kiểm tra
                 </button>
+              </div>
+            </div>
+          )}
+
+          {customerPackages.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-white border border-[#E5E2DD] text-center space-y-2">
+              <CreditCard className="w-8 h-8 text-[#775A19] mx-auto" />
+              <div className="text-xs text-[#424843] max-w-sm mx-auto">
+                Chưa tìm thấy thẻ liệu trình còn buổi cho số điện thoại này. Quý khách có thể nhập SĐT ở trên hoặc chuyển sang tab &ldquo;Liệu Trình Mới&rdquo;.
               </div>
             </div>
           ) : (
@@ -176,7 +185,7 @@ export function BookingWizardStep2Service({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider bg-[#FED488] text-[#775A19] px-2 py-0.5 rounded-full">
-                        Thẻ 16 Buổi • {pkg.code}
+                        Thẻ {pkg.totalSessions} Buổi • {pkg.code}
                       </span>
                       {pkg.service?.requiresAiCabin && (
                         <span className="text-[10px] bg-purple-200 text-purple-900 font-bold px-1.5 py-0.2 rounded">

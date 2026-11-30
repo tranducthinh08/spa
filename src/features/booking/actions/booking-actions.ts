@@ -4,6 +4,11 @@ import { prisma } from "@/shared/lib/prisma";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
+import { getVNDateString } from "@/shared/lib/utils";
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  checkBookingConflict,
+} from "../model/conflict-engine";
 
 export interface CreateBookingInput {
   branchId: string;
@@ -38,37 +43,39 @@ export async function createBookingAction(input: CreateBookingInput) {
       return { success: false, error: "Vui lòng nhập họ tên và số điện thoại liên hệ." };
     }
 
+    const matchedBranch = await resolveBranch(input.branchId);
+    const resolvedBranchId = matchedBranch?.id || input.branchId;
+
     // Atomic transaction preventing race conditions (TOCTOU overbooking)
     const appointment = await prisma.$transaction(async (tx) => {
-      const activeStatuses = ["CONFIRMED", "CHECKED_IN", "IN_PROGRESS"];
+      const [branch, service] = await Promise.all([
+        tx.branch.findUnique({ where: { id: resolvedBranchId } }),
+        tx.service.findUnique({ where: { id: input.serviceId } }),
+      ]);
 
-      // 1. Conflict Check within transaction lock
-      const therapistConflict = await tx.appointment.findFirst({
-        where: {
-          therapistId: input.therapistId,
-          status: { in: activeStatuses },
-          AND: [{ startTime: { lt: endTime } }, { endTime: { gt: startTime } }],
-        },
-        include: { therapist: { select: { name: true } } },
-      });
-
-      if (therapistConflict) {
-        throw new Error(
-          `Chuyên viên ${therapistConflict.therapist.name} vừa được xếp lịch trong khung giờ này. Vui lòng chọn khung giờ hoặc chuyên viên khác.`
-        );
+      if (!branch || branch.status !== "ACTIVE") {
+        throw new Error("Chi nhánh đã chọn không tồn tại hoặc đang tạm dừng hoạt động.");
       }
 
-      const roomConflict = await tx.appointment.findFirst({
-        where: {
-          roomBedId: input.roomBedId,
-          status: { in: activeStatuses },
-          AND: [{ startTime: { lt: endTime } }, { endTime: { gt: startTime } }],
-        },
-        include: { roomBed: { select: { name: true } } },
-      });
+      if (!service) {
+        throw new Error("Dịch vụ trị liệu đã chọn không tồn tại.");
+      }
 
-      if (roomConflict) {
-        throw new Error(`Phòng/Cabin ${roomConflict.roomBed.name} vừa được xếp chỗ. Vui lòng chọn giường khác.`);
+      // 1. Validate branch consistency, maintenance, AI cabin & overlap within transaction lock
+      const conflict = await checkBookingConflict(
+        {
+          branchId: branch.id,
+          therapistId: input.therapistId,
+          roomBedId: input.roomBedId,
+          startTime,
+          endTime,
+          serviceRequiresAiCabin: service.requiresAiCabin,
+        },
+        tx
+      );
+
+      if (conflict.hasConflict) {
+        throw new Error(conflict.reason || "Khung giờ hoặc tài nguyên đã có lịch trùng.");
       }
 
       // 2. Find or create Customer
@@ -91,20 +98,36 @@ export async function createBookingAction(input: CreateBookingInput) {
         });
       }
 
-      // 3. Generate high-entropy Booking Code (6-digit random = 900,000 combinations)
-      const dateStr = startTime.toISOString().slice(0, 10).replace(/-/g, "");
+      // 3. Validate customerPackageId if provided
+      if (input.customerPackageId) {
+        const pkg = await tx.customerPackage.findUnique({
+          where: { id: input.customerPackageId },
+        });
+        if (!pkg || pkg.customerId !== customer.id) {
+          throw new Error("Thẻ liệu trình không thuộc về khách hàng này.");
+        }
+        if (pkg.status !== "ACTIVE" || pkg.remainingSessions <= 0) {
+          throw new Error("Thẻ liệu trình đã hết buổi hoặc không còn hiệu lực.");
+        }
+        if (pkg.serviceId !== service.id) {
+          throw new Error("Thẻ liệu trình không áp dụng cho dịch vụ đã chọn.");
+        }
+      }
+
+      // 4. Generate high-entropy Booking Code in Vietnam date (YYYYMMDD)
+      const dateStr = getVNDateString(startTime).replace(/-/g, "");
       const randomSuffix = Math.floor(100000 + Math.random() * 900000);
       const bookingCode = `PLM-${dateStr}-${randomSuffix}`;
 
-      // 4. Insert Appointment
+      // 5. Insert Appointment
       return await tx.appointment.create({
         data: {
           bookingCode,
-          branchId: input.branchId,
+          branchId: branch.id,
           customerId: customer.id,
           therapistId: input.therapistId,
           roomBedId: input.roomBedId,
-          serviceId: input.serviceId,
+          serviceId: service.id,
           customerPackageId: input.customerPackageId || null,
           startTime,
           endTime,
@@ -142,11 +165,21 @@ export async function createBookingAction(input: CreateBookingInput) {
   }
 }
 
-export async function getBookingWizardDataAction(branchId?: string, customerPhone?: string) {
+export async function getBookingWizardDataAction(
+  branchId?: string,
+  customerPhone?: string,
+  options?: { respectSessionBranch?: boolean }
+) {
   try {
     const session = await getCurrentSessionAction().catch(() => null);
     let targetBranchParam = branchId;
-    if (session && session.role !== "SUPER_ADMIN" && session.role !== "CUSTOMER" && session.branchId) {
+    if (
+      options?.respectSessionBranch !== false &&
+      session &&
+      session.role !== "SUPER_ADMIN" &&
+      session.role !== "CUSTOMER" &&
+      session.branchId
+    ) {
       targetBranchParam = session.branchId;
     }
     const isAll = !targetBranchParam || targetBranchParam === "ALL";
@@ -169,24 +202,26 @@ export async function getBookingWizardDataAction(branchId?: string, customerPhon
     const [rooms, therapists, customerPackages] = await Promise.all([
       isAll
         ? prisma.roomBed.findMany({
+            where: { branch: { status: "ACTIVE" } },
             include: { branch: true },
-            orderBy: [{ branchId: "asc" }, { name: "asc" }],
+            orderBy: [{ branch: { name: "asc" } }, { type: "asc" }, { code: "asc" }],
           })
         : resolvedBranchId
         ? prisma.roomBed.findMany({
             where: { branchId: resolvedBranchId },
             include: { branch: true },
-            orderBy: { name: "asc" },
+            orderBy: [{ type: "asc" }, { code: "asc" }],
           })
         : [],
       prisma.user.findMany({
         where: {
           role: "THERAPIST",
-          OR: isAll
-            ? [{ role: "THERAPIST" }]
+          status: "ACTIVE",
+          ...(isAll
+            ? {}
             : resolvedBranchId
-            ? [{ branchId: resolvedBranchId }, { branchId: null }]
-            : [{ role: "THERAPIST" }],
+            ? { OR: [{ branchId: resolvedBranchId }, { branchId: null }] }
+            : {}),
         },
         select: {
           id: true,
@@ -195,6 +230,7 @@ export async function getBookingWizardDataAction(branchId?: string, customerPhon
           avatar: true,
           branchId: true,
         },
+        orderBy: { name: "asc" },
       }),
       customerPhone
         ? prisma.user
@@ -220,6 +256,163 @@ export async function getBookingWizardDataAction(branchId?: string, customerPhon
         therapists,
         customerPackages,
       },
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function getBookingInitialCustomerAction(params: {
+  customerPhone?: string;
+  packageId?: string;
+}) {
+  try {
+    if (params.packageId) {
+      const pkg = await prisma.customerPackage.findUnique({
+        where: { id: params.packageId },
+        include: {
+          customer: {
+            include: {
+              customerPackages: {
+                where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+                include: { service: true },
+              },
+            },
+          },
+        },
+      });
+      if (pkg?.customer) {
+        return {
+          success: true,
+          data: {
+            name: pkg.customer.name,
+            phone: pkg.customer.phone,
+            healthNotes: pkg.customer.healthNotes || "",
+            customerPackages: pkg.customer.customerPackages,
+          },
+        };
+      }
+    }
+
+    if (params.customerPhone?.trim()) {
+      const customer = await prisma.user.findFirst({
+        where: { phone: params.customerPhone.trim(), role: "CUSTOMER" },
+        include: {
+          customerPackages: {
+            where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+            include: { service: true },
+          },
+        },
+      });
+      if (customer) {
+        return {
+          success: true,
+          data: {
+            name: customer.name,
+            phone: customer.phone,
+            healthNotes: customer.healthNotes || "",
+            customerPackages: customer.customerPackages,
+          },
+        };
+      }
+    }
+
+    return { success: true, data: null };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function lookupCustomerPackagesAction(phone: string) {
+  try {
+    const cleanPhone = phone.trim();
+    if (!cleanPhone) {
+      return { success: false, error: "Vui lòng nhập số điện thoại." };
+    }
+
+    const customer = await prisma.user.findFirst({
+      where: { phone: cleanPhone },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        membershipTier: true,
+        healthNotes: true,
+        customerPackages: {
+          where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+          include: { service: true },
+          orderBy: { expiryDate: "asc" },
+        },
+      },
+    });
+
+    if (!customer) {
+      return {
+        success: true,
+        data: { customer: null, packages: [] },
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        customer: {
+          id: customer.id,
+          name: customer.name,
+          phone: customer.phone,
+          membershipTier: customer.membershipTier,
+          healthNotes: customer.healthNotes,
+        },
+        packages: customer.customerPackages,
+      },
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function getBusySlotsForDateAction(params: {
+  date: string; // YYYY-MM-DD
+  therapistId?: string;
+  roomBedId?: string;
+  excludeAppointmentId?: string;
+}) {
+  try {
+    if (!params.date || (!params.therapistId && !params.roomBedId)) {
+      return { success: true, data: { therapistBusy: [], roomBusy: [] } };
+    }
+
+    const startOfDay = new Date(`${params.date}T00:00:00+07:00`);
+    const endOfDay = new Date(`${params.date}T23:59:59.999+07:00`);
+
+    const [therapistBusy, roomBusy] = await Promise.all([
+      params.therapistId
+        ? prisma.appointment.findMany({
+            where: {
+              id: params.excludeAppointmentId ? { not: params.excludeAppointmentId } : undefined,
+              therapistId: params.therapistId,
+              status: { in: ACTIVE_APPOINTMENT_STATUSES },
+              AND: [{ startTime: { lt: endOfDay } }, { endTime: { gt: startOfDay } }],
+            },
+            select: { startTime: true, endTime: true },
+          })
+        : Promise.resolve([]),
+      params.roomBedId
+        ? prisma.appointment.findMany({
+            where: {
+              id: params.excludeAppointmentId ? { not: params.excludeAppointmentId } : undefined,
+              roomBedId: params.roomBedId,
+              status: { in: ACTIVE_APPOINTMENT_STATUSES },
+              AND: [{ startTime: { lt: endOfDay } }, { endTime: { gt: startOfDay } }],
+            },
+            select: { startTime: true, endTime: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    return {
+      success: true,
+      data: { therapistBusy, roomBusy },
     };
   } catch (error: any) {
     return { success: false, error: error.message };

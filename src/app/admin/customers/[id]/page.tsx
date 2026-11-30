@@ -2,12 +2,15 @@
 
 import React, { useEffect, useState, use } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { getCustomerDetailAction } from "@/features/crm/actions/customer-actions";
+import { useRoleContext } from "@/shared/components/role-switcher-bar";
 import { CustomerMasterHeader } from "@/widgets/crm/customer-master-header";
 import { HeroTreatmentCard } from "@/widgets/crm/hero-treatment-card";
 import { RecoveryTrendChart } from "@/widgets/crm/recovery-trend-chart";
 import { ClinicalSessionLog } from "@/widgets/crm/clinical-session-log";
-import { ArrowLeft, RefreshCw, PlusCircle, Sparkles } from "lucide-react";
+import { DeleteCustomerModal } from "@/widgets/crm/delete-customer-modal";
+import { ArrowLeft, RefreshCw, PlusCircle, Trash2 } from "lucide-react";
 
 export default function CustomerDetailPage({
   params,
@@ -15,8 +18,15 @@ export default function CustomerDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  const router = useRouter();
+  const { currentPersona } = useRoleContext();
+  const canDelete = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(
+    currentPersona.role
+  );
+
   const [loading, setLoading] = useState(true);
   const [customer, setCustomer] = useState<any | null>(null);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -67,8 +77,18 @@ export default function CustomerDetailPage({
         </Link>
 
         <div className="flex items-center gap-2">
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => setIsDeleteModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold transition shadow-xs"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xoá Khách Hàng</span>
+            </button>
+          )}
           <Link
-            href={`/booking?customerPhone=${customer.phone}`}
+            href={`/booking?customerPhone=${encodeURIComponent(customer.phone)}`}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] text-xs font-semibold transition shadow-xs"
           >
             <PlusCircle className="w-3.5 h-3.5" />
@@ -85,7 +105,7 @@ export default function CustomerDetailPage({
         {/* Left Column (7 Cols): Treatment Cards & Recovery Chart */}
         <div className="lg:col-span-7 space-y-6">
           {primaryPackage ? (
-            <HeroTreatmentCard pkg={primaryPackage} />
+            <HeroTreatmentCard pkg={primaryPackage} customerPhone={customer.phone} />
           ) : (
             <div className="bg-white rounded-2xl p-8 border border-[#E5E2DD] text-center text-xs text-[#424843]">
               Thượng khách chưa đăng ký gói thẻ liệu trình 16 buổi nào.
@@ -110,7 +130,7 @@ export default function CustomerDetailPage({
                 </div>
               </div>
               <Link
-                href={`/booking?packageId=${secPkg.id}&serviceId=${secPkg.service?.id}`}
+                href={`/booking?packageId=${secPkg.id}&serviceId=${secPkg.service?.id}&customerPhone=${encodeURIComponent(customer.phone)}`}
                 className="px-3 py-1.5 rounded-lg bg-[#FAF7F2] hover:bg-[#F0EDE9] border border-[#E5E2DD] text-xs font-semibold text-[#032517] transition"
               >
                 Đặt Lịch Buổi Này
@@ -127,6 +147,16 @@ export default function CustomerDetailPage({
           <ClinicalSessionLog appointments={customer.customerAppointments || []} />
         </div>
       </div>
+
+      <DeleteCustomerModal
+        customer={isDeleteModalOpen ? customer : null}
+        onClose={() => setIsDeleteModalOpen(false)}
+        onSuccess={() => {
+          setIsDeleteModalOpen(false);
+          router.push("/admin/customers");
+          router.refresh();
+        }}
+      />
     </div>
   );
 }

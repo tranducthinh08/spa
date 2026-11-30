@@ -22,7 +22,7 @@ export async function middleware(request: NextRequest) {
   if (pathname.startsWith("/admin")) {
     if (!session || !STAFF_ROLES.includes(session.role)) {
       const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("redirect", pathname);
+      loginUrl.searchParams.set("redirect", pathname + request.nextUrl.search);
       const redirectRes = NextResponse.redirect(loginUrl);
       redirectRes.cookies.delete(SESSION_COOKIE_NAME);
       return redirectRes;
@@ -35,7 +35,9 @@ export async function middleware(request: NextRequest) {
         pathname.startsWith("/admin/users") ||
         pathname.startsWith("/admin/inventory") ||
         pathname.startsWith("/admin/services") ||
-        pathname.startsWith("/admin/dashboard")
+        pathname.startsWith("/admin/dashboard") ||
+        pathname.startsWith("/admin/pos") ||
+        pathname.startsWith("/admin/branches")
       ) {
         return NextResponse.redirect(new URL("/admin/appointments", request.url));
       }

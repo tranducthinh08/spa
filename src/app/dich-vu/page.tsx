@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export default async function ServicesPage() {
   const [wizardRes, session] = await Promise.all([
-    getBookingWizardDataAction(),
+    getBookingWizardDataAction("ALL", undefined, { respectSessionBranch: false }),
     getCurrentSessionAction(),
   ]);
 

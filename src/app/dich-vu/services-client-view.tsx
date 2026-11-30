@@ -11,6 +11,7 @@ import {
   ArrowRight,
   Search,
   LogOut,
+  Receipt,
 } from "lucide-react";
 import { formatVND } from "@/shared/lib/utils";
 import { getBookingWizardDataAction } from "@/features/booking/actions/booking-actions";
@@ -40,7 +41,7 @@ export function ServicesClientView({
     // If server data was missing, re-fetch client side as safety fallback
     if (!initialWizardData || !initialWizardData.categories?.length) {
       Promise.all([
-        getBookingWizardDataAction(),
+        getBookingWizardDataAction("ALL", undefined, { respectSessionBranch: false }),
         getCurrentSessionAction(),
       ]).then(([wizardRes, sessionData]) => {
         if (wizardRes.success && wizardRes.data) {
@@ -98,7 +99,7 @@ export function ServicesClientView({
             </div>
 
             {staffSession ? (
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5 sm:gap-3">
                 <div className="hidden sm:flex flex-col text-right">
                   <span className="text-xs font-bold text-[#032517] leading-tight">
                     {staffSession.name}
@@ -107,8 +108,21 @@ export function ServicesClientView({
                     {staffSession.role === "SUPER_ADMIN" ? "Hội Đồng Quản Trị" : "Cán Bộ Spa"}
                   </span>
                 </div>
+                {["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(staffSession.role) && (
+                  <Link
+                    href="/admin/pos"
+                    className="px-3 py-2 rounded-xl bg-[#C5A059] hover:bg-[#b08c46] text-[#032517] font-bold text-xs transition shadow-xs flex items-center gap-1.5"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Thu Ngân POS</span>
+                  </Link>
+                )}
                 <Link
-                  href="/admin/dashboard"
+                  href={
+                    staffSession.role === "RECEPTIONIST" || staffSession.role === "THERAPIST"
+                      ? "/admin/appointments"
+                      : "/admin/dashboard"
+                  }
                   className="px-3.5 py-2 rounded-xl bg-[#1B3B2B] text-[#FED488] font-bold text-xs hover:bg-[#032517] transition shadow-xs flex items-center gap-1.5"
                 >
                   <Shield className="w-3.5 h-3.5" />
@@ -321,15 +335,22 @@ export function ServicesClientView({
       </footer>
 
       {/* Booking Modal */}
-      <PlumeriaBookingModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        preSelectedService={selectedServiceForModal}
-        branches={branches}
-        services={allServices}
-        therapists={therapists}
-        rooms={rooms}
-      />
+      {isModalOpen && (
+        <PlumeriaBookingModal
+          key={selectedServiceForModal?.id || "modal"}
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
+          preSelectedService={selectedServiceForModal}
+          branches={branches}
+          services={allServices}
+          therapists={therapists}
+          rooms={rooms}
+          canAccessPos={Boolean(
+            staffSession &&
+              ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(staffSession.role)
+          )}
+        />
+      )}
     </div>
   );
 }

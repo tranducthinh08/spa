@@ -43,6 +43,7 @@ export async function getCustomersAction(filters?: {
           select: {
             customerAppointments: true,
             customerPackages: true,
+            invoices: true,
           },
         },
       },
@@ -81,6 +82,13 @@ export async function getCustomerDetailAction(id: string) {
         invoices: {
           orderBy: { createdAt: "desc" },
           take: 10,
+        },
+        _count: {
+          select: {
+            customerAppointments: true,
+            customerPackages: true,
+            invoices: true,
+          },
         },
       },
     });
@@ -182,6 +190,74 @@ export async function buyNewCustomerPackageAction(data: {
     safeRevalidatePath("/admin/pos");
 
     return { success: true, data: createdPackage };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function deleteCustomerAction(customerId: string) {
+  try {
+    const session = await getCurrentSessionAction();
+    if (
+      !session ||
+      !["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(session.role)
+    ) {
+      return {
+        success: false,
+        error: "Unauthorized: Chỉ Quản lý hoặc Lễ tân mới có quyền xoá hồ sơ khách hàng.",
+      };
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id: customerId },
+      select: { id: true, name: true, role: true },
+    });
+
+    if (!target || target.role !== "CUSTOMER") {
+      return {
+        success: false,
+        error: "Không tìm thấy hồ sơ khách hàng hợp lệ để xoá.",
+      };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      // Find rooms currently occupied by this customer's in-progress appointments
+      const inProgressApts = await tx.appointment.findMany({
+        where: { customerId, status: "IN_PROGRESS" },
+        select: { roomBedId: true },
+      });
+      const affectedRoomIds = Array.from(
+        new Set(inProgressApts.map((a) => a.roomBedId))
+      );
+
+      // Deleting the customer cascades to CustomerPackage, Appointment (and StaffCommission), and Invoice
+      await tx.user.delete({
+        where: { id: customerId },
+      });
+
+      // Release affected rooms back to AVAILABLE if no other session occupies them
+      for (const roomBedId of affectedRoomIds) {
+        const remainingActive = await tx.appointment.count({
+          where: { roomBedId, status: "IN_PROGRESS" },
+        });
+        if (remainingActive === 0) {
+          await tx.roomBed.update({
+            where: { id: roomBedId },
+            data: { status: "AVAILABLE" },
+          });
+        }
+      }
+    });
+
+    safeRevalidatePath("/admin/customers");
+    safeRevalidatePath("/admin/appointments");
+    safeRevalidatePath("/admin/pos");
+    safeRevalidatePath("/admin/dashboard");
+
+    return {
+      success: true,
+      message: `Đã xoá hồ sơ khách hàng "${target.name}" khỏi hệ thống.`,
+    };
   } catch (error: any) {
     return { success: false, error: error.message };
   }

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
+import Link from "next/link";
 import { Receipt, CreditCard, Sparkles, PlusCircle } from "lucide-react";
 import { formatVND, formatTimeVN } from "@/shared/lib/utils";
 
@@ -100,13 +101,13 @@ export function PosTransactionsStream({ invoices }: PosTransactionsProps) {
 
       <div className="mt-4 pt-3 border-t border-[#F0EDE9] flex items-center justify-between text-xs">
         <span className="text-[#424843]">Hỗ trợ POS đa chi nhánh</span>
-        <button
-          onClick={() => alert("Chức năng POS Bán Thẻ Mới đã được kích hoạt")}
+        <Link
+          href="/admin/pos"
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#775A19] hover:bg-[#5d4201] text-white text-xs font-semibold shadow-xs transition"
         >
           <PlusCircle className="w-3.5 h-3.5" />
-          <span>Tạo Hóa Đơn POS Mới</span>
-        </button>
+          <span>Mở Quầy Thu Ngân POS</span>
+        </Link>
       </div>
     </div>
   );

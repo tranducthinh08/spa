@@ -21,9 +21,10 @@ interface HeroTreatmentCardProps {
       requiresAiCabin: boolean;
     };
   };
+  customerPhone?: string;
 }
 
-export function HeroTreatmentCard({ pkg }: HeroTreatmentCardProps) {
+export function HeroTreatmentCard({ pkg, customerPhone }: HeroTreatmentCardProps) {
   const nodes = Array.from({ length: pkg.totalSessions }, (_, i) => i + 1);
 
   return (
@@ -115,7 +116,9 @@ export function HeroTreatmentCard({ pkg }: HeroTreatmentCardProps) {
         </div>
 
         <Link
-          href={`/booking?packageId=${pkg.id}&serviceId=${pkg.service.id}`}
+          href={`/booking?packageId=${pkg.id}&serviceId=${pkg.service.id}${
+            customerPhone ? `&customerPhone=${encodeURIComponent(customerPhone)}` : ""
+          }`}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FED488] hover:bg-[#FED488]/90 text-[#032517] text-xs font-bold transition shadow-md"
         >
           <span>Đặt Lịch Buổi Tiếp Theo ({pkg.usedSessions + 1})</span>

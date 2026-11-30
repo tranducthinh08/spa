@@ -6,7 +6,10 @@ import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { completeAppointmentTransaction } from "@/features/appointments/model/complete-session";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
 
-export async function getPosTerminalDataAction(branchId?: string) {
+export async function getPosTerminalDataAction(
+  branchId?: string,
+  focusAppointmentId?: string
+) {
   try {
     const session = await getCurrentSessionAction();
     if (!session || !["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(session.role)) {
@@ -23,7 +26,7 @@ export async function getPosTerminalDataAction(branchId?: string) {
     const branchFilter = resolvedBranchId ? { branchId: resolvedBranchId } : {};
 
     // Parallel fetch of all POS terminal dependencies
-    const [appointments, packageServices, customers, branches, todayInvoices] = await Promise.all([
+    const [fetchedAppointments, packageServices, customers, branches, todayInvoices] = await Promise.all([
       prisma.appointment.findMany({
         where: {
           ...branchFilter,
@@ -80,6 +83,38 @@ export async function getPosTerminalDataAction(branchId?: string) {
       }),
     ]);
 
+    let appointments = fetchedAppointments;
+    if (
+      focusAppointmentId &&
+      !appointments.some((a) => a.id === focusAppointmentId)
+    ) {
+      const focusedApt = await prisma.appointment.findUnique({
+        where: { id: focusAppointmentId },
+        include: {
+          customer: {
+            include: {
+              customerPackages: {
+                where: { status: "ACTIVE" },
+                include: { service: true },
+              },
+            },
+          },
+          therapist: true,
+          roomBed: true,
+          service: true,
+          customerPackage: true,
+          branch: true,
+        },
+      });
+      if (
+        focusedApt &&
+        ["IN_PROGRESS", "CONFIRMED", "CHECKED_IN"].includes(focusedApt.status) &&
+        (session.role === "SUPER_ADMIN" || focusedApt.branchId === session.branchId)
+      ) {
+        appointments = [focusedApt, ...appointments];
+      }
+    }
+
     return {
       success: true,
       data: {
@@ -107,6 +142,37 @@ export async function checkoutAppointmentAction(params: {
     const session = await getCurrentSessionAction();
     if (!session || !["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(session.role)) {
       return { success: false, error: "Unauthorized access: Vui lòng đăng nhập thu ngân." };
+    }
+
+    if (params.paymentMethod === "PACKAGE_REDEMPTION") {
+      const apt = await prisma.appointment.findUnique({
+        where: { id: params.appointmentId },
+        select: { id: true, customerId: true, serviceId: true, customerPackageId: true },
+      });
+      if (!apt) {
+        return { success: false, error: "Không tìm thấy ca trị liệu." };
+      }
+      if (!apt.customerPackageId) {
+        const matchingPkg = await prisma.customerPackage.findFirst({
+          where: {
+            customerId: apt.customerId,
+            serviceId: apt.serviceId,
+            status: "ACTIVE",
+            remainingSessions: { gt: 0 },
+          },
+          orderBy: { expiryDate: "asc" },
+        });
+        if (!matchingPkg) {
+          return {
+            success: false,
+            error: "Khách hàng chưa có thẻ liệu trình hợp lệ cho dịch vụ này để trừ buổi.",
+          };
+        }
+        await prisma.appointment.update({
+          where: { id: apt.id },
+          data: { customerPackageId: matchingPkg.id },
+        });
+      }
     }
 
     const result = await completeAppointmentTransaction(params);

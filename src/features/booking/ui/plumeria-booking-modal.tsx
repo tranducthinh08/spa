@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
-import { X, CheckCircle2, Sparkles, Calendar, Clock, MapPin, User, Phone, HeartPulse } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import Link from "next/link";
+import { X, CheckCircle2, Sparkles, Receipt, ArrowRight } from "lucide-react";
 import { createBookingAction } from "@/features/booking/actions/booking-actions";
-import { formatVND } from "@/shared/lib/utils";
+import { buildVNDateTime, formatVND, getVNDateString } from "@/shared/lib/utils";
 
 interface BookingModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ interface BookingModalProps {
   services: Array<any>;
   therapists: Array<any>;
   rooms: Array<any>;
+  canAccessPos?: boolean;
 }
 
 export function PlumeriaBookingModal({
@@ -23,15 +25,16 @@ export function PlumeriaBookingModal({
   services,
   therapists,
   rooms,
+  canAccessPos = false,
 }: BookingModalProps) {
-  if (!isOpen) return null;
-
   const [selectedBranchId, setSelectedBranchId] = useState(branches[0]?.id || "");
-  const [selectedServiceId, setSelectedServiceId] = useState(preSelectedService?.id || services[0]?.id || "");
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
+  const [selectedServiceId, setSelectedServiceId] = useState(
+    preSelectedService?.id || services[0]?.id || ""
+  );
+  const [selectedDate, setSelectedDate] = useState(() => getVNDateString());
   const [selectedTime, setSelectedTime] = useState("14:00");
-  const [selectedTherapistId, setSelectedTherapistId] = useState(therapists[0]?.id || "");
-  const [selectedRoomId, setSelectedRoomId] = useState(rooms[0]?.id || "");
+  const [selectedTherapistId, setSelectedTherapistId] = useState("");
+  const [selectedRoomId, setSelectedRoomId] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [healthNotes, setHealthNotes] = useState("");
@@ -41,23 +44,46 @@ export function PlumeriaBookingModal({
 
   const currentService = services.find((s) => s.id === selectedServiceId) || preSelectedService;
 
+  const branchTherapists = useMemo(
+    () => therapists.filter((t) => t.branchId === selectedBranchId || !t.branchId),
+    [therapists, selectedBranchId]
+  );
+
+  const branchRooms = useMemo(() => {
+    const active = rooms.filter((r) => r.branchId === selectedBranchId && r.status !== "MAINTENANCE");
+    return currentService?.requiresAiCabin
+      ? active.filter((r) => r.type === "AI_CABIN")
+      : active;
+  }, [rooms, selectedBranchId, currentService?.requiresAiCabin]);
+
+  const effectiveTherapistId = branchTherapists.some((t) => t.id === selectedTherapistId)
+    ? selectedTherapistId
+    : branchTherapists[0]?.id || "";
+
+  const effectiveRoomId = branchRooms.some((r) => r.id === selectedRoomId)
+    ? selectedRoomId
+    : branchRooms[0]?.id || "";
+
+  if (!isOpen) return null;
+
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!effectiveTherapistId || !effectiveRoomId) {
+      setError("Cơ sở đã chọn chưa có KTV hoặc phòng/Cabin phù hợp.");
+      return;
+    }
     setLoading(true);
     setError(null);
 
-    const [h, m] = selectedTime.split(":").map(Number);
-    const start = new Date(selectedDate);
-    start.setHours(h, m, 0, 0);
-
+    const start = buildVNDateTime(selectedDate, selectedTime);
     const duration = currentService?.durationMinutes || 90;
     const end = new Date(start.getTime() + duration * 60 * 1000);
 
     const res = await createBookingAction({
       branchId: selectedBranchId,
       serviceId: selectedServiceId,
-      therapistId: selectedTherapistId,
-      roomBedId: selectedRoomId,
+      therapistId: effectiveTherapistId,
+      roomBedId: effectiveRoomId,
       startTime: start.toISOString(),
       endTime: end.toISOString(),
       customerName,
@@ -112,13 +138,29 @@ export function PlumeriaBookingModal({
                 <div>Dịch vụ: <strong>{bookingSuccess.serviceName}</strong></div>
                 <div>KTV: <strong>{bookingSuccess.therapistName}</strong></div>
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-6 py-2.5 rounded-xl bg-[#1B3B2B] text-[#FED488] font-bold text-xs"
-              >
-                Đóng
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {canAccessPos && (
+                  <Link
+                    href={`/admin/pos?appointmentId=${bookingSuccess.id}`}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] font-bold text-xs shadow-sm transition"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Chuyển Tới Thu Ngân POS</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={`px-6 py-2.5 rounded-xl font-bold text-xs transition ${
+                    canAccessPos
+                      ? "border border-[#E5E2DD] bg-white hover:bg-[#F5F1EA] text-[#032517]"
+                      : "bg-[#1B3B2B] text-[#FED488]"
+                  }`}
+                >
+                  Đóng
+                </button>
+              </div>
             </div>
           ) : (
             <form onSubmit={handleBookingSubmit} className="space-y-3.5">
@@ -183,25 +225,35 @@ export function PlumeriaBookingModal({
                 <div>
                   <label className="block font-semibold text-[#775A19] mb-1">Chuyên Viên Ngự Y</label>
                   <select
-                    value={selectedTherapistId}
+                    value={effectiveTherapistId}
                     onChange={(e) => setSelectedTherapistId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
                   >
-                    {therapists.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name} ({t.specialty})</option>
-                    ))}
+                    {branchTherapists.length === 0 ? (
+                      <option value="">Chưa có KTV tại cơ sở</option>
+                    ) : (
+                      branchTherapists.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} {t.specialty ? `(${t.specialty})` : ""}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
                 <div>
                   <label className="block font-semibold text-[#775A19] mb-1">Phòng / Cabin</label>
                   <select
-                    value={selectedRoomId}
+                    value={effectiveRoomId}
                     onChange={(e) => setSelectedRoomId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
                   >
-                    {rooms.map((r) => (
-                      <option key={r.id} value={r.id}>{r.name}</option>
-                    ))}
+                    {branchRooms.length === 0 ? (
+                      <option value="">Chưa có phòng phù hợp</option>
+                    ) : (
+                      branchRooms.map((r) => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))
+                    )}
                   </select>
                 </div>
               </div>

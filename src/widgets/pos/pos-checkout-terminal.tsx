@@ -1,40 +1,86 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   CreditCard,
   Wallet,
   QrCode,
   Sparkles,
-  CheckCircle2,
-  User,
-  Clock,
   Crown,
   Search,
   ArrowRight,
 } from "lucide-react";
-import { formatVND, formatTimeVN } from "@/shared/lib/utils";
+import { formatVND } from "@/shared/lib/utils";
 import { checkoutAppointmentAction } from "@/features/pos/actions/pos-terminal-actions";
 
 interface PosCheckoutTerminalProps {
   appointments: any[];
+  initialAppointmentId?: string;
   onCheckoutSuccess: (invoice: any) => void;
   onRefresh: () => void;
 }
 
+const getDefaultPaymentMethod = (apt: any): "BANK_TRANSFER" | "PACKAGE_REDEMPTION" => {
+  const hasMatchingPkg = apt?.customer?.customerPackages?.some(
+    (pkg: any) => pkg.serviceId === apt?.serviceId && pkg.remainingSessions > 0
+  );
+  return apt?.customerPackageId || hasMatchingPkg
+    ? "PACKAGE_REDEMPTION"
+    : "BANK_TRANSFER";
+};
+
 export function PosCheckoutTerminal({
   appointments,
+  initialAppointmentId,
   onCheckoutSuccess,
   onRefresh,
 }: PosCheckoutTerminalProps) {
-  const [selectedAptId, setSelectedAptId] = useState<string>(appointments[0]?.id || "");
+  const initialSelected =
+    (initialAppointmentId &&
+      appointments.find((a) => a.id === initialAppointmentId)) ||
+    appointments[0] ||
+    null;
+
+  const [selectedAptId, setSelectedAptId] = useState<string>(initialSelected?.id || "");
   const [search, setSearch] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK_TRANSFER" | "CARD" | "PACKAGE_REDEMPTION">("BANK_TRANSFER");
+  const [paymentMethod, setPaymentMethod] = useState<
+    "CASH" | "BANK_TRANSFER" | "CARD" | "PACKAGE_REDEMPTION"
+  >(initialSelected ? getDefaultPaymentMethod(initialSelected) : "BANK_TRANSFER");
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [customDiscount, setCustomDiscount] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState("Dịch vụ xuất sắc, thượng khách rất hài lòng.");
   const [rating, setRating] = useState(5);
+  const appliedInitialIdRef = useRef<string | undefined>(
+    initialSelected?.id === initialAppointmentId ? initialAppointmentId : undefined
+  );
+
+  useEffect(() => {
+    if (
+      initialAppointmentId &&
+      appliedInitialIdRef.current !== initialAppointmentId
+    ) {
+      const target = appointments.find((a) => a.id === initialAppointmentId);
+      if (target) {
+        appliedInitialIdRef.current = initialAppointmentId;
+        setSelectedAptId(target.id);
+        setPaymentMethod(getDefaultPaymentMethod(target));
+        return;
+      }
+    }
+
+    if (selectedAptId && !appointments.some((a) => a.id === selectedAptId)) {
+      const fallback = appointments[0] || null;
+      setSelectedAptId(fallback?.id || "");
+      if (fallback) {
+        setPaymentMethod(getDefaultPaymentMethod(fallback));
+      }
+    } else if (!selectedAptId && appointments.length > 0) {
+      const first = appointments[0];
+      setSelectedAptId(first.id);
+      setPaymentMethod(getDefaultPaymentMethod(first));
+    }
+  }, [appointments, initialAppointmentId, selectedAptId]);
 
   const selectedApt = appointments.find((a) => a.id === selectedAptId);
 
@@ -62,11 +108,7 @@ export function PosCheckoutTerminal({
 
   const handleSelectApt = (apt: any) => {
     setSelectedAptId(apt.id);
-    if (apt.customerPackageId || apt.customer?.customerPackages?.length > 0) {
-      setPaymentMethod("PACKAGE_REDEMPTION");
-    } else {
-      setPaymentMethod("BANK_TRANSFER");
-    }
+    setPaymentMethod(getDefaultPaymentMethod(apt));
   };
 
   const handleCheckout = async () => {
@@ -244,12 +286,19 @@ export function PosCheckoutTerminal({
                 ].map((m) => {
                   const Icon = m.icon;
                   const isChecked = paymentMethod === m.id;
+                  const isDisabled = m.id === "PACKAGE_REDEMPTION" && !isEligibleForPackage;
                   return (
                     <button
                       key={m.id}
                       type="button"
+                      disabled={isDisabled}
+                      title={
+                        isDisabled
+                          ? "Khách chưa có thẻ liệu trình hợp lệ cho dịch vụ này"
+                          : undefined
+                      }
                       onClick={() => setPaymentMethod(m.id as any)}
-                      className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition ${
+                      className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition disabled:opacity-40 disabled:cursor-not-allowed ${
                         isChecked
                           ? "bg-[#1B3B2B] text-[#FED488] border-[#1B3B2B] shadow-xs font-bold"
                           : "bg-white text-stone-600 border-[#E5E2DD] hover:bg-[#FAF7F2]"

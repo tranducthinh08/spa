@@ -3,7 +3,9 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { getCustomersAction } from "@/features/crm/actions/customer-actions";
-import { Search, Crown, ArrowRight, Phone } from "lucide-react";
+import { useRoleContext } from "@/shared/components/role-switcher-bar";
+import { DeleteCustomerModal } from "@/widgets/crm/delete-customer-modal";
+import { Search, Crown, ArrowRight, Phone, Trash2, CheckCircle2 } from "lucide-react";
 
 interface CustomersClientViewProps {
   initialCustomers: any[];
@@ -12,11 +14,18 @@ interface CustomersClientViewProps {
 export function CustomersClientView({
   initialCustomers,
 }: CustomersClientViewProps) {
+  const { currentPersona } = useRoleContext();
+  const canDelete = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(
+    currentPersona.role
+  );
+
   const [loading, setLoading] = useState(false);
   const [customers, setCustomers] = useState<any[]>(initialCustomers);
   const [search, setSearch] = useState("");
   const [tier, setTier] = useState("ALL");
   const [firstMount, setFirstMount] = useState(true);
+  const [customerToDelete, setCustomerToDelete] = useState<any | null>(null);
+  const [notification, setNotification] = useState<string | null>(null);
 
   const loadCustomers = async () => {
     setLoading(true);
@@ -84,7 +93,19 @@ export function CustomersClientView({
         </div>
       </div>
 
+      {notification && (
+        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{notification}</span>
+        </div>
+      )}
+
       {/* Customer Cards Grid */}
+      {customers.length === 0 && !loading ? (
+        <div className="bg-white rounded-2xl border border-[#E5E2DD] p-10 text-center text-xs text-[#424843]">
+          Không tìm thấy khách hàng nào phù hợp.
+        </div>
+      ) : null}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {customers.map((cust) => {
           const isRoyal = cust.membershipTier === "ROYAL_VIP";
@@ -158,22 +179,50 @@ export function CustomersClientView({
               </div>
 
               {/* Footer CTA */}
-              <div className="mt-4 pt-3 border-t border-[#F0EDE9] flex items-center justify-between">
+              <div className="mt-4 pt-3 border-t border-[#F0EDE9] flex items-center justify-between gap-2">
                 <span className="text-xs text-[#775A19] font-medium">
                   {cust.loyaltyPoints?.toLocaleString()} pts
                 </span>
-                <Link
-                  href={`/admin/customers/${cust.id}`}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-[#1B3B2B] hover:text-[#032517] bg-[#FED488]/40 hover:bg-[#FED488]/80 px-3 py-1.5 rounded-lg transition"
-                >
-                  <span>Xem Hồ Sơ 360</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
+                <div className="flex items-center gap-1.5">
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomerToDelete(cust)}
+                      aria-label={`Xoá khách hàng ${cust.name}`}
+                      title="Xoá hồ sơ khách hàng"
+                      className="p-1.5 rounded-lg border border-[#E5E2DD] bg-white hover:bg-red-50 hover:border-red-200 text-stone-400 hover:text-red-700 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <Link
+                    href={`/admin/customers/${cust.id}`}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#1B3B2B] hover:text-[#032517] bg-[#FED488]/40 hover:bg-[#FED488]/80 px-3 py-1.5 rounded-lg transition"
+                  >
+                    <span>Xem Hồ Sơ 360</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
               </div>
             </div>
           );
         })}
       </div>
+
+      <DeleteCustomerModal
+        customer={customerToDelete}
+        onClose={() => setCustomerToDelete(null)}
+        onSuccess={(msg) => {
+          const deletedId = customerToDelete?.id;
+          setCustomerToDelete(null);
+          if (deletedId) {
+            setCustomers((prev) => prev.filter((c) => c.id !== deletedId));
+          }
+          setNotification(msg);
+          setTimeout(() => setNotification(null), 3500);
+          loadCustomers();
+        }}
+      />
     </div>
   );
 }

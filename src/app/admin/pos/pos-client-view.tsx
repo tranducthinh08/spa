@@ -1,13 +1,12 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   CreditCard,
   Sparkles,
   Receipt,
   RefreshCw,
-  Building2,
-  CheckCircle2,
 } from "lucide-react";
 import { useRoleContext } from "@/shared/components/role-switcher-bar";
 import { getPosTerminalDataAction } from "@/features/pos/actions/pos-terminal-actions";
@@ -23,6 +22,9 @@ interface PosClientViewProps {
   initialCustomers: any[];
   initialBranches: any[];
   initialInvoices: any[];
+  initialAppointmentId?: string;
+  initialTab?: "checkout" | "packages" | "history";
+  initialInvoiceId?: string;
 }
 
 export function PosClientView({
@@ -31,9 +33,23 @@ export function PosClientView({
   initialCustomers,
   initialBranches,
   initialInvoices,
+  initialAppointmentId,
+  initialTab = "checkout",
+  initialInvoiceId,
 }: PosClientViewProps) {
+  const searchParams = useSearchParams();
+  const focusAppointmentId = searchParams.get("appointmentId") || initialAppointmentId;
+  const urlTab = searchParams.get("tab");
+  const focusInvoiceId = searchParams.get("invoiceId") || initialInvoiceId;
+
   const { selectedBranch } = useRoleContext();
-  const [activeTab, setActiveTab] = useState<"checkout" | "packages" | "history">("checkout");
+  const [activeTab, setActiveTab] = useState<"checkout" | "packages" | "history">(
+    urlTab === "packages" || urlTab === "history"
+      ? urlTab
+      : focusInvoiceId
+      ? "history"
+      : initialTab
+  );
   const [appointments, setAppointments] = useState<any[]>(initialAppointments);
   const [packageServices, setPackageServices] = useState<any[]>(initialPackageServices);
   const [customers, setCustomers] = useState<any[]>(initialCustomers);
@@ -43,10 +59,11 @@ export function PosClientView({
   const [selectedReceiptInvoice, setSelectedReceiptInvoice] = useState<any | null>(null);
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
   const [firstMount, setFirstMount] = useState(true);
+  const openedInvoiceRef = useRef<string | null>(null);
 
   const loadData = async (branch: string) => {
     setLoading(true);
-    const res = await getPosTerminalDataAction(branch);
+    const res = await getPosTerminalDataAction(branch, focusAppointmentId);
     if (res.success && res.data) {
       setAppointments(res.data.appointments);
       setPackageServices(res.data.packageServices);
@@ -66,7 +83,28 @@ export function PosClientView({
       return;
     }
     loadData(selectedBranch);
-  }, [selectedBranch]);
+  }, [selectedBranch, focusAppointmentId]);
+
+  useEffect(() => {
+    if (focusAppointmentId) {
+      setActiveTab("checkout");
+    } else if (urlTab === "packages" || urlTab === "history" || urlTab === "checkout") {
+      setActiveTab(urlTab);
+    } else if (focusInvoiceId) {
+      setActiveTab("history");
+    }
+  }, [focusAppointmentId, urlTab, focusInvoiceId]);
+
+  useEffect(() => {
+    if (focusInvoiceId && openedInvoiceRef.current !== focusInvoiceId) {
+      const matched = invoices.find((inv) => inv.id === focusInvoiceId);
+      if (matched) {
+        openedInvoiceRef.current = focusInvoiceId;
+        setSelectedReceiptInvoice(matched);
+        setIsReceiptOpen(true);
+      }
+    }
+  }, [focusInvoiceId, invoices]);
 
   const handleOpenReceipt = (invoice: any) => {
     setSelectedReceiptInvoice(invoice);
@@ -137,6 +175,7 @@ export function PosClientView({
       {activeTab === "checkout" && (
         <PosCheckoutTerminal
           appointments={appointments}
+          initialAppointmentId={focusAppointmentId}
           onCheckoutSuccess={(inv) => handleOpenReceipt(inv)}
           onRefresh={() => loadData(selectedBranch)}
         />

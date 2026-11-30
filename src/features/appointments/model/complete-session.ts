@@ -86,15 +86,30 @@ export async function completeAppointmentTransaction(
       },
     });
 
-    // b. Free Room/Bed back to AVAILABLE
-    await tx.roomBed.update({
-      where: { id: apt.roomBedId },
-      data: { status: "AVAILABLE" },
-    });
+    // b. Free Room/Bed back to AVAILABLE only if no other IN_PROGRESS session uses it
+    if (apt.roomBed.status !== "MAINTENANCE") {
+      const otherInProgress = await tx.appointment.count({
+        where: {
+          roomBedId: apt.roomBedId,
+          id: { not: apt.id },
+          status: "IN_PROGRESS",
+        },
+      });
+      if (otherInProgress === 0) {
+        await tx.roomBed.update({
+          where: { id: apt.roomBedId },
+          data: { status: "AVAILABLE" },
+        });
+      }
+    }
 
     // c. Deduct Customer Package (if applicable)
     let packageDeductionResult;
     if (apt.customerPackageId && apt.customerPackage) {
+      if (apt.customerPackage.status !== "ACTIVE" || apt.customerPackage.remainingSessions <= 0) {
+        throw new Error("Thẻ liệu trình liên kết đã hết buổi hoặc không còn hiệu lực. Vui lòng hủy liên kết thẻ trước khi hoàn tất.");
+      }
+
       const newUsed = apt.customerPackage.usedSessions + 1;
       const newRemaining = Math.max(0, apt.customerPackage.remainingSessions - 1);
       const isExhausted = newRemaining === 0;

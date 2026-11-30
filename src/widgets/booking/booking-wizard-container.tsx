@@ -1,14 +1,19 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, CheckCircle2, Sparkles, Calendar, Clock, MapPin } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, ArrowRight, CheckCircle2, Sparkles, Receipt } from "lucide-react";
 import { BookingWizardStep1Branch } from "@/features/booking/ui/booking-wizard-step1-branch";
 import { BookingWizardStep2Service } from "@/features/booking/ui/booking-wizard-step2-service";
 import { BookingWizardStep3DateTime } from "@/features/booking/ui/booking-wizard-step3-datetime";
 import { BookingWizardStep4Confirm } from "@/features/booking/ui/booking-wizard-step4-confirm";
-import { createBookingAction } from "@/features/booking/actions/booking-actions";
-import { formatVND } from "@/shared/lib/utils";
+import {
+  createBookingAction,
+  getBusySlotsForDateAction,
+  lookupCustomerPackagesAction,
+} from "@/features/booking/actions/booking-actions";
+import { buildVNDateTime, getVNDateString } from "@/shared/lib/utils";
 
 interface WizardProps {
   branches: Array<any>;
@@ -17,6 +22,11 @@ interface WizardProps {
   therapists: Array<any>;
   initialPackages?: Array<any>;
   initialCustomerPhone?: string;
+  initialCustomerName?: string;
+  initialHealthNotes?: string;
+  initialPackageId?: string;
+  initialServiceId?: string;
+  staffRole?: string | null;
 }
 
 export function BookingWizardContainer({
@@ -26,37 +36,151 @@ export function BookingWizardContainer({
   therapists,
   initialPackages = [],
   initialCustomerPhone = "0988776655",
+  initialCustomerName = "Bà Nguyễn Thị Minh Khai",
+  initialHealthNotes = "Huyết áp cao 135/85 mmHg, nhức mỏi cơ cổ sau khi họp dài.",
+  initialPackageId,
+  initialServiceId,
+  staffRole,
 }: WizardProps) {
+  const router = useRouter();
+  const canAccessPos = Boolean(
+    staffRole && ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(staffRole)
+  );
+  const isTherapist = staffRole === "THERAPIST";
+
+  const allServices = useMemo(() => categories.flatMap((c) => c.services), [categories]);
+
+  const resolvedInitialPkg = initialPackageId
+    ? initialPackages.find((p) => p.id === initialPackageId) || initialPackages[0]
+    : initialPackages[0];
+
+  const defaultServiceId =
+    initialServiceId ||
+    resolvedInitialPkg?.serviceId ||
+    categories[1]?.services?.[0]?.id ||
+    allServices[0]?.id ||
+    "";
+
   const [currentStep, setCurrentStep] = useState(1);
   const [selectedBranchId, setSelectedBranchId] = useState(branches[0]?.id || "");
-  const [selectedServiceId, setSelectedServiceId] = useState(categories[1]?.services[0]?.id || "");
-  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(initialPackages[0]?.id || null);
+  const [selectedServiceId, setSelectedServiceId] = useState(defaultServiceId);
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(
+    initialServiceId && !initialPackageId ? null : resolvedInitialPkg?.id || null
+  );
   const [customerPackages, setCustomerPackages] = useState(initialPackages);
 
+  // Branch-filtered resources
+  const currentService = allServices.find((s) => s.id === selectedServiceId);
+
+  const branchTherapists = useMemo(
+    () => therapists.filter((t) => t.branchId === selectedBranchId || !t.branchId),
+    [therapists, selectedBranchId]
+  );
+
+  const branchRooms = useMemo(
+    () => rooms.filter((r) => r.branchId === selectedBranchId && r.status !== "MAINTENANCE"),
+    [rooms, selectedBranchId]
+  );
+
   // Step 3 state
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const [selectedDate, setSelectedDate] = useState(todayStr);
+  const [selectedDate, setSelectedDate] = useState(() => getVNDateString());
   const [selectedTimeSlot, setSelectedTimeSlot] = useState("16:30");
-  const [selectedTherapistId, setSelectedTherapistId] = useState(therapists[0]?.id || "");
-  const [selectedRoomId, setSelectedRoomId] = useState(rooms[0]?.id || "");
+  const [selectedTherapistId, setSelectedTherapistId] = useState("");
+  const [selectedRoomId, setSelectedRoomId] = useState("");
+  const [busySlots, setBusySlots] = useState<{
+    therapistBusy: Array<{ startTime: string; endTime: string }>;
+    roomBusy: Array<{ startTime: string; endTime: string }>;
+  }>({ therapistBusy: [], roomBusy: [] });
 
   // Step 4 state
-  const [customerName, setCustomerName] = useState("Bà Nguyễn Thị Minh Khai");
+  const [customerName, setCustomerName] = useState(initialCustomerName);
   const [customerPhone, setCustomerPhone] = useState(initialCustomerPhone);
-  const [healthNotes, setHealthNotes] = useState("Huyết áp cao 135/85 mmHg, nhức mỏi cơ cổ sau khi họp dài.");
+  const [healthNotes, setHealthNotes] = useState(initialHealthNotes);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [bookingSuccessData, setBookingSuccessData] = useState<any | null>(null);
 
+  // Derive valid therapist & room aligned with selected branch & service AI cabin requirement
+  const effectiveTherapistId = useMemo(
+    () =>
+      branchTherapists.some((t) => t.id === selectedTherapistId)
+        ? selectedTherapistId
+        : branchTherapists[0]?.id || "",
+    [branchTherapists, selectedTherapistId]
+  );
+
+  const effectiveRoomId = useMemo(() => {
+    const requiresAi = Boolean(currentService?.requiresAiCabin);
+    const compatibleRooms = requiresAi
+      ? branchRooms.filter((r) => r.type === "AI_CABIN")
+      : branchRooms;
+    return compatibleRooms.some((r) => r.id === selectedRoomId)
+      ? selectedRoomId
+      : compatibleRooms[0]?.id || "";
+  }, [branchRooms, currentService?.requiresAiCabin, selectedRoomId]);
+
+  // Fetch live busy slots for selected date + therapist + room
+  useEffect(() => {
+    if (!selectedDate || (!effectiveTherapistId && !effectiveRoomId)) {
+      return;
+    }
+    let cancelled = false;
+    getBusySlotsForDateAction({
+      date: selectedDate,
+      therapistId: effectiveTherapistId || undefined,
+      roomBedId: effectiveRoomId || undefined,
+    }).then((res) => {
+      if (!cancelled && res.success && res.data) {
+        setBusySlots({
+          therapistBusy: res.data.therapistBusy.map((b: any) => ({
+            startTime: String(b.startTime),
+            endTime: String(b.endTime),
+          })),
+          roomBusy: res.data.roomBusy.map((b: any) => ({
+            startTime: String(b.startTime),
+            endTime: String(b.endTime),
+          })),
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate, effectiveTherapistId, effectiveRoomId]);
+
+  const handleSearchPhonePackages = async (phone: string) => {
+    const res = await lookupCustomerPackagesAction(phone);
+    if (res.success && res.data) {
+      setCustomerPackages(res.data.packages);
+      if (res.data.customer) {
+        setCustomerPhone(res.data.customer.phone);
+        setCustomerName(res.data.customer.name);
+        if (res.data.customer.healthNotes) {
+          setHealthNotes(res.data.customer.healthNotes);
+        }
+      } else {
+        setCustomerPhone(phone.trim());
+      }
+      if (res.data.packages.length > 0) {
+        setSelectedServiceId(res.data.packages[0].serviceId);
+        setSelectedPackageId(res.data.packages[0].id);
+      } else {
+        setSelectedPackageId(null);
+      }
+    }
+  };
+
   // Derived references
   const currentBranch = branches.find((b) => b.id === selectedBranchId);
-  const allServices = categories.flatMap((c) => c.services);
-  const currentService = allServices.find((s) => s.id === selectedServiceId);
-  const currentTherapist = therapists.find((t) => t.id === selectedTherapistId);
-  const currentRoom = rooms.find((r) => r.id === selectedRoomId);
+  const currentTherapist = branchTherapists.find((t) => t.id === effectiveTherapistId);
+  const currentRoom = branchRooms.find((r) => r.id === effectiveRoomId);
 
   const handleNext = () => {
     setErrorMessage(null);
+    if (currentStep === 3 && (!effectiveTherapistId || !effectiveRoomId)) {
+      setErrorMessage("Vui lòng chọn Chuyên viên Ngự Y và Phòng/Cabin khả dụng tại cơ sở này.");
+      return;
+    }
     if (currentStep < 4) setCurrentStep((prev) => prev + 1);
   };
 
@@ -65,23 +189,23 @@ export function BookingWizardContainer({
     if (currentStep > 1) setCurrentStep((prev) => prev - 1);
   };
 
-  const handleConfirmBooking = async () => {
+  const handleConfirmBooking = async (redirectToPos: boolean = false) => {
+    if (!selectedBranchId || !selectedServiceId || !effectiveTherapistId || !effectiveRoomId) {
+      setErrorMessage("Thiếu thông tin chi nhánh, dịch vụ, KTV hoặc buồng trị liệu.");
+      return;
+    }
     setIsSubmitting(true);
     setErrorMessage(null);
 
-    // Compute ISO start and end
-    const [hours, minutes] = selectedTimeSlot.split(":").map(Number);
-    const start = new Date(selectedDate);
-    start.setHours(hours, minutes, 0, 0);
-
+    const start = buildVNDateTime(selectedDate, selectedTimeSlot);
     const duration = currentService?.durationMinutes || 90;
     const end = new Date(start.getTime() + duration * 60 * 1000);
 
     const result = await createBookingAction({
       branchId: selectedBranchId,
       serviceId: selectedServiceId,
-      therapistId: selectedTherapistId,
-      roomBedId: selectedRoomId,
+      therapistId: effectiveTherapistId,
+      roomBedId: effectiveRoomId,
       startTime: start.toISOString(),
       endTime: end.toISOString(),
       customerName,
@@ -90,13 +214,19 @@ export function BookingWizardContainer({
       healthNotes,
     });
 
-    setIsSubmitting(false);
-
     if (!result.success) {
+      setIsSubmitting(false);
       setErrorMessage(result.error || "Không thể xếp lịch do xung đột.");
-    } else {
-      setBookingSuccessData(result.data);
+      return;
     }
+
+    if (redirectToPos && canAccessPos && result.data?.id) {
+      router.push(`/admin/pos?appointmentId=${result.data.id}`);
+      return;
+    }
+
+    setIsSubmitting(false);
+    setBookingSuccessData(result.data);
   };
 
   // If successfully booked, render confirmation screen
@@ -144,23 +274,46 @@ export function BookingWizardContainer({
           </div>
         </div>
 
-        <div className="pt-2 flex flex-col sm:flex-row items-center gap-3">
-          <Link
-            href="/admin/appointments"
-            className="w-full py-2.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] font-bold text-xs transition shadow-md flex items-center justify-center gap-2"
-          >
-            <span>Xem Trên Timeline Điều Phối</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-          <button
-            onClick={() => {
-              setBookingSuccessData(null);
-              setCurrentStep(1);
-            }}
-            className="w-full py-2.5 rounded-xl border border-[#E5E2DD] text-xs font-semibold text-[#424843] hover:bg-[#FAF7F2] transition"
-          >
-            Đặt Thêm Lịch Hẹn Khác
-          </button>
+        <div className="pt-2 space-y-2.5">
+          {!isTherapist ? (
+            <Link
+              href={`/admin/pos?appointmentId=${bookingSuccessData.id}`}
+              className="w-full py-2.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] font-bold text-xs transition shadow-md flex items-center justify-center gap-2"
+            >
+              <Receipt className="w-4 h-4" />
+              <span>Chuyển Tới Thu Ngân POS</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          ) : (
+            <Link
+              href="/admin/appointments"
+              className="w-full py-2.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] font-bold text-xs transition shadow-md flex items-center justify-center gap-2"
+            >
+              <span>Xem Trên Timeline Điều Phối</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-center gap-2.5">
+            {!isTherapist && (
+              <Link
+                href="/admin/appointments"
+                className="w-full py-2.5 rounded-xl border border-[#E5E2DD] text-xs font-semibold text-[#032517] hover:bg-[#FAF7F2] transition flex items-center justify-center"
+              >
+                Xem Timeline Điều Phối
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setBookingSuccessData(null);
+                setCurrentStep(1);
+              }}
+              className="w-full py-2.5 rounded-xl border border-[#E5E2DD] text-xs font-semibold text-[#424843] hover:bg-[#FAF7F2] transition"
+            >
+              Đặt Thêm Lịch Hẹn Khác
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -221,6 +374,7 @@ export function BookingWizardContainer({
               setSelectedServiceId(srvId);
               setSelectedPackageId(pkgId || null);
             }}
+            onSearchPhonePackages={handleSearchPhonePackages}
           />
         )}
 
@@ -230,12 +384,15 @@ export function BookingWizardContainer({
             onSelectDate={setSelectedDate}
             selectedTimeSlot={selectedTimeSlot}
             onSelectTimeSlot={setSelectedTimeSlot}
-            therapists={therapists}
-            selectedTherapistId={selectedTherapistId}
+            therapists={branchTherapists}
+            selectedTherapistId={effectiveTherapistId}
             onSelectTherapist={setSelectedTherapistId}
-            rooms={rooms}
-            selectedRoomId={selectedRoomId}
+            rooms={branchRooms}
+            selectedRoomId={effectiveRoomId}
             onSelectRoom={setSelectedRoomId}
+            serviceRequiresAiCabin={Boolean(currentService?.requiresAiCabin)}
+            durationMinutes={currentService?.durationMinutes || 90}
+            busySlots={effectiveTherapistId || effectiveRoomId ? busySlots : { therapistBusy: [], roomBusy: [] }}
           />
         )}
 
@@ -262,6 +419,12 @@ export function BookingWizardContainer({
           />
         )}
       </div>
+
+      {currentStep !== 4 && errorMessage && (
+        <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-medium">
+          ⚠️ {errorMessage}
+        </div>
+      )}
 
       {/* Sticky Bottom Action Bar */}
       <div className="mt-8 pt-4 border-t border-[#E5E2DD] flex items-center justify-between">
@@ -290,15 +453,41 @@ export function BookingWizardContainer({
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={handleConfirmBooking}
-            disabled={isSubmitting || !customerName || !customerPhone}
-            className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-[#C5A059] hover:bg-[#b08c46] text-[#032517] text-xs font-bold transition shadow-md disabled:opacity-50"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{isSubmitting ? "Đang xếp lịch..." : "Xác Nhận Đặt Chỗ Hoàng Gia"}</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {canAccessPos ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmBooking(false)}
+                  disabled={isSubmitting || !customerName || !customerPhone}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#E5E2DD] bg-white hover:bg-[#FAF7F2] text-[#032517] text-xs font-semibold transition disabled:opacity-50"
+                >
+                  <span>Chỉ Xếp Lịch</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmBooking(true)}
+                  disabled={isSubmitting || !customerName || !customerPhone}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] text-xs font-bold transition shadow-md disabled:opacity-50"
+                >
+                  <Receipt className="w-4 h-4" />
+                  <span>
+                    {isSubmitting ? "Đang xếp lịch..." : "Xác Nhận & Mở Thu Ngân POS"}
+                  </span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleConfirmBooking(false)}
+                disabled={isSubmitting || !customerName || !customerPhone}
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-[#C5A059] hover:bg-[#b08c46] text-[#032517] text-xs font-bold transition shadow-md disabled:opacity-50"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{isSubmitting ? "Đang xếp lịch..." : "Xác Nhận Đặt Chỗ Hoàng Gia"}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
