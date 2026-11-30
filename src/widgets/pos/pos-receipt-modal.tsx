@@ -20,6 +20,7 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
 
   const isBankTransfer = invoice.paymentMethod === "BANK_TRANSFER";
   const isPackage = invoice.paymentMethod === "PACKAGE_REDEMPTION";
+  const isPackagePurchase = invoice.appointmentId == null && !isPackage;
 
   // Dynamic VietQR generator
   const qrUrl = isBankTransfer
@@ -129,7 +130,9 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
             <div className="flex justify-between items-start">
               <div>
                 <div className="font-bold text-[#032517]">
-                  {invoice.appointment?.service?.name || "Gói Liệu Trình Thượng Hạng"}
+                  {invoice.packageLabel ||
+                    invoice.appointment?.service?.name ||
+                    "Gói Liệu Trình Hoàng Gia"}
                 </div>
                 {invoice.appointment?.roomBed && (
                   <div className="text-[10px] text-stone-400">
@@ -146,13 +149,19 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
           {/* Pricing Totals */}
           <div className="space-y-1.5 text-xs pb-3 border-b border-dashed border-stone-300">
             <div className="flex justify-between text-stone-500">
-              <span>Tổng tiền dịch vụ:</span>
+              <span>{isPackagePurchase ? "Giá gói liệu trình:" : "Tổng tiền dịch vụ:"}</span>
               <span>{formatVND(invoice.totalAmount)}</span>
             </div>
 
             {invoice.discountAmount > 0 && (
               <div className="flex justify-between text-red-600 font-medium">
-                <span>{isPackage ? "Chiết khấu thẻ liệu trình:" : "Chiết khấu đặc quyền VIP:"}</span>
+                <span>
+                  {isPackage
+                    ? "Chiết khấu thẻ liệu trình:"
+                    : isPackagePurchase
+                    ? "Chiết khấu khuyến mại:"
+                    : "Chiết khấu đặc quyền VIP:"}
+                </span>
                 <span>-{formatVND(invoice.discountAmount)}</span>
               </div>
             )}
@@ -193,7 +202,15 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
             <div className="font-serif italic text-stone-600">
               "Kính chúc Quý khách thân tâm an lạc, vạn sự hanh thông!"
             </div>
-            <div>Tích lũy +50 điểm Hoàng Cung cho lần trị liệu tiếp theo.</div>
+            <div>
+              Tích lũy{" "}
+              {isPackagePurchase
+                ? invoice.packageLabel?.includes("Buổi 1")
+                  ? "+250"
+                  : "+200"
+                : "+50"}{" "}
+              điểm Hoàng Cung cho lần trị liệu tiếp theo.
+            </div>
             <div className="text-[9px] text-stone-300 font-mono">
               In tự động từ Plumeria Cloud POS Terminal
             </div>

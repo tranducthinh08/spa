@@ -301,7 +301,12 @@ export async function getAppointmentDetailAction(id: string) {
       include: {
         branch: { select: { id: true, code: true, name: true } },
         customer: {
-          include: { customerPackages: { include: { service: true } } },
+          include: {
+            customerPackages: {
+              where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+              include: { service: true },
+            },
+          },
         },
         therapist: true,
         roomBed: true,
@@ -310,7 +315,9 @@ export async function getAppointmentDetailAction(id: string) {
             consumables: { include: { product: true } },
           },
         },
-        customerPackage: true,
+        customerPackage: {
+          include: { service: true },
+        },
         invoice: true,
         commission: true,
       },

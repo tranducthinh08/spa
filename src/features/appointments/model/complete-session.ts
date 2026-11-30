@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/shared/lib/prisma";
 
 export interface CompleteSessionParams {
@@ -34,9 +35,117 @@ export interface SessionCompletionResult {
   invoice: {
     id: string;
     invoiceNumber: string;
+    appointmentId?: string | null;
+    totalAmount: number;
+    discountAmount: number;
     finalAmount: number;
     paymentMethod: string;
+    createdAt: Date;
+    packageLabel?: string;
+    customer?: {
+      id: string;
+      name: string;
+      phone?: string;
+      membershipTier?: string;
+    } | null;
+    branch?: {
+      id: string;
+      name: string;
+      address?: string;
+    } | null;
+    appointment?: {
+      service?: { name: string } | null;
+      therapist?: { name: string } | null;
+      roomBed?: { name: string } | null;
+    } | null;
   };
+}
+
+function clampAmount(value: number | undefined, max: number): number {
+  const safe = typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return Math.min(Math.max(0, max), Math.max(0, safe));
+}
+
+async function deductServiceConsumables(
+  tx: Prisma.TransactionClient,
+  branchId: string,
+  consumables: Array<{ productId: string; quantity: number; product: { name: string } }>
+) {
+  const inventoryDeductions = [];
+  for (const consumable of consumables) {
+    const currentInv = await tx.branchInventory.findUnique({
+      where: {
+        branchId_productId: {
+          branchId,
+          productId: consumable.productId,
+        },
+      },
+    });
+
+    const currentQty = currentInv ? currentInv.quantity : 0;
+    const newQty = currentQty - consumable.quantity;
+    const reorderLvl = currentInv ? currentInv.reorderLevel : 10;
+    const isLowStock = newQty <= reorderLvl;
+
+    await tx.branchInventory.upsert({
+      where: {
+        branchId_productId: {
+          branchId,
+          productId: consumable.productId,
+        },
+      },
+      create: {
+        branchId,
+        productId: consumable.productId,
+        quantity: newQty,
+        reorderLevel: reorderLvl,
+      },
+      update: {
+        quantity: newQty,
+      },
+    });
+
+    inventoryDeductions.push({
+      productName: consumable.product.name,
+      deductedQty: consumable.quantity,
+      remainingQty: newQty,
+      isLowStock,
+    });
+  }
+  return inventoryDeductions;
+}
+
+async function upsertTherapistCommission(
+  tx: Prisma.TransactionClient,
+  params: {
+    appointmentId: string;
+    therapistId: string;
+    singlePrice: number;
+    commissionRate: number | null | undefined;
+  }
+) {
+  const rate = params.commissionRate || 0.1;
+  const serviceAmount = params.singlePrice;
+  const commissionAmount = Math.round(serviceAmount * rate);
+
+  await tx.staffCommission.upsert({
+    where: { appointmentId: params.appointmentId },
+    create: {
+      therapistId: params.therapistId,
+      appointmentId: params.appointmentId,
+      serviceAmount,
+      rate,
+      commissionAmount,
+      status: "APPROVED",
+    },
+    update: {
+      serviceAmount,
+      rate,
+      commissionAmount,
+    },
+  });
+
+  return { rate, serviceAmount, commissionAmount };
 }
 
 export async function completeAppointmentTransaction(
@@ -107,6 +216,19 @@ export async function completeAppointmentTransaction(
       resolvedPackage = matchingPkg;
     }
 
+    const isPendingPackagePurchase = resolvedPackage?.status === "PENDING_PAYMENT";
+
+    if (isPendingPackagePurchase) {
+      if (!paymentMethod || paymentMethod === "PACKAGE_REDEMPTION") {
+        throw new Error(
+          "Thẻ liệu trình này chưa thanh toán. Vui lòng chọn VietQR, Tiền mặt hoặc Quẹt thẻ để kích hoạt gói và hoàn tất buổi 1."
+        );
+      }
+      if (!apt.service.packagePrice || apt.service.packagePrice <= 0) {
+        throw new Error("Dịch vụ không có đơn giá gói hợp lệ.");
+      }
+    }
+
     // a. Update Appointment Status (and link matching package atomically if applicable)
     const updatedApt = await tx.appointment.update({
       where: { id: appointmentId },
@@ -138,7 +260,127 @@ export async function completeAppointmentTransaction(
       }
     }
 
-    // c. Deduct Customer Package (if applicable)
+    // c. PENDING_PAYMENT package activation (POS checkout for package purchase + session 1)
+    if (isPendingPackagePurchase && resolvedPackageId && resolvedPackage) {
+      const packagePrice = apt.service.packagePrice!;
+      const clampedDiscount = clampAmount(params.discountAmount, packagePrice);
+
+      const newUsed = 1;
+      const newRemaining = Math.max(0, resolvedPackage.totalSessions - 1);
+      const isExhausted = newRemaining === 0;
+
+      await tx.customerPackage.update({
+        where: { id: resolvedPackageId },
+        data: {
+          status: isExhausted ? "EXHAUSTED" : "ACTIVE",
+          usedSessions: newUsed,
+          remainingSessions: newRemaining,
+          purchaseDate: new Date(),
+          expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+        },
+      });
+
+      const packageDeductionResult = {
+        packageId: resolvedPackageId,
+        usedSessions: newUsed,
+        remainingSessions: newRemaining,
+        isExhausted,
+      };
+
+      const [inventoryDeductions, commissionInfo] = await Promise.all([
+        deductServiceConsumables(tx, apt.branchId, apt.service.consumables),
+        upsertTherapistCommission(tx, {
+          appointmentId: apt.id,
+          therapistId: apt.therapistId,
+          singlePrice: apt.service.singlePrice,
+          commissionRate: apt.therapist.commissionRate,
+        }),
+      ]);
+
+      // f1. Package Purchase Invoice (appointmentId: null — preserves metrics-actions.ts packageRevenue)
+      const pkgEntropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+      const pkgInvoiceNumber = `INV-PKG-${Date.now().toString().slice(-6)}-${pkgEntropy}`;
+      const pkgInvoice = await tx.invoice.create({
+        data: {
+          invoiceNumber: pkgInvoiceNumber,
+          branchId: apt.branchId,
+          customerId: apt.customerId,
+          appointmentId: null,
+          totalAmount: packagePrice,
+          discountAmount: clampedDiscount,
+          finalAmount: packagePrice - clampedDiscount,
+          paymentMethod: paymentMethod!,
+          status: "PAID",
+        },
+        include: {
+          customer: {
+            select: { id: true, name: true, phone: true, membershipTier: true },
+          },
+          branch: {
+            select: { id: true, name: true, address: true },
+          },
+        },
+      });
+
+      // f2. Session 1 Redemption Invoice (appointmentId: apt.id, 0 VND)
+      const sessionAmount = apt.service.singlePrice;
+      const sessionEntropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+      const sessionInvoiceNumber = `INV-${Date.now().toString().slice(-6)}-${sessionEntropy}`;
+      await tx.invoice.upsert({
+        where: { appointmentId: apt.id },
+        create: {
+          invoiceNumber: sessionInvoiceNumber,
+          branchId: apt.branchId,
+          customerId: apt.customerId,
+          appointmentId: apt.id,
+          totalAmount: sessionAmount,
+          discountAmount: sessionAmount,
+          finalAmount: 0,
+          paymentMethod: "PACKAGE_REDEMPTION",
+          status: "PAID",
+        },
+        update: {
+          discountAmount: sessionAmount,
+          finalAmount: 0,
+          paymentMethod: "PACKAGE_REDEMPTION",
+          status: "PAID",
+        },
+      });
+
+      // g. Loyalty points: +200 (package purchase) + 50 (session 1) = +250
+      await tx.user.update({
+        where: { id: apt.customerId },
+        data: { loyaltyPoints: { increment: 250 } },
+      });
+
+      return {
+        success: true,
+        appointmentId: updatedApt.id,
+        packageDeduction: packageDeductionResult,
+        inventoryDeductions,
+        commission: {
+          therapistId: apt.therapistId,
+          therapistName: apt.therapist.name,
+          commissionAmount: commissionInfo.commissionAmount,
+          rate: commissionInfo.rate,
+        },
+        invoice: {
+          id: pkgInvoice.id,
+          invoiceNumber: pkgInvoice.invoiceNumber,
+          appointmentId: pkgInvoice.appointmentId,
+          totalAmount: pkgInvoice.totalAmount,
+          discountAmount: pkgInvoice.discountAmount,
+          finalAmount: pkgInvoice.finalAmount,
+          paymentMethod: pkgInvoice.paymentMethod,
+          createdAt: pkgInvoice.createdAt,
+          packageLabel: `Mua Gói ${resolvedPackage.totalSessions} Buổi ${apt.service.name} (Đã gồm Buổi 1)`,
+          customer: pkgInvoice.customer,
+          branch: pkgInvoice.branch,
+        },
+      };
+    }
+
+    // c (continued). Deduct Customer Package for ACTIVE packages (existing path)
     let packageDeductionResult;
     if (resolvedPackageId && resolvedPackage) {
       if (resolvedPackage.status !== "ACTIVE" || resolvedPackage.remainingSessions <= 0) {
@@ -168,79 +410,26 @@ export async function completeAppointmentTransaction(
       };
     }
 
-    // d. BOM Inventory Deductions
-    const inventoryDeductions = [];
-    for (const consumable of apt.service.consumables) {
-      const currentInv = await tx.branchInventory.findUnique({
-        where: {
-          branchId_productId: {
-            branchId: apt.branchId,
-            productId: consumable.productId,
-          },
-        },
-      });
-
-      const currentQty = currentInv ? currentInv.quantity : 0;
-      const newQty = currentQty - consumable.quantity;
-      const reorderLvl = currentInv ? currentInv.reorderLevel : 10;
-      const isLowStock = newQty <= reorderLvl;
-
-      await tx.branchInventory.upsert({
-        where: {
-          branchId_productId: {
-            branchId: apt.branchId,
-            productId: consumable.productId,
-          },
-        },
-        create: {
-          branchId: apt.branchId,
-          productId: consumable.productId,
-          quantity: newQty,
-          reorderLevel: reorderLvl,
-        },
-        update: {
-          quantity: newQty,
-        },
-      });
-
-      inventoryDeductions.push({
-        productName: consumable.product.name,
-        deductedQty: consumable.quantity,
-        remainingQty: newQty,
-        isLowStock,
-      });
-    }
-
-    // e. Calculate and record Therapist Commission
-    const commissionRate = apt.therapist.commissionRate || 0.1;
-    const serviceAmount = apt.service.singlePrice;
-    const commissionAmount = Math.round(serviceAmount * commissionRate);
-
-    await tx.staffCommission.upsert({
-      where: { appointmentId: apt.id },
-      create: {
-        therapistId: apt.therapistId,
+    // d & e. BOM Inventory Deductions + Therapist Commission
+    const [inventoryDeductions, commissionInfo] = await Promise.all([
+      deductServiceConsumables(tx, apt.branchId, apt.service.consumables),
+      upsertTherapistCommission(tx, {
         appointmentId: apt.id,
-        serviceAmount,
-        rate: commissionRate,
-        commissionAmount,
-        status: "APPROVED",
-      },
-      update: {
-        serviceAmount,
-        rate: commissionRate,
-        commissionAmount,
-      },
-    });
+        therapistId: apt.therapistId,
+        singlePrice: apt.service.singlePrice,
+        commissionRate: apt.therapist.commissionRate,
+      }),
+    ]);
 
     // f. Generate POS Invoice
+    const serviceAmount = apt.service.singlePrice;
     const isPackageRedeem = Boolean(resolvedPackageId);
     const chosenMethod = isPackageRedeem
       ? "PACKAGE_REDEMPTION"
       : paymentMethod || "CASH";
     const appliedDiscount = isPackageRedeem
       ? serviceAmount
-      : Math.min(serviceAmount, Math.max(0, params.discountAmount || 0));
+      : clampAmount(params.discountAmount, serviceAmount);
     const finalAmount = Math.max(0, serviceAmount - appliedDiscount);
     const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
     const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${entropy}`;
@@ -264,6 +453,21 @@ export async function completeAppointmentTransaction(
         paymentMethod: chosenMethod,
         status: "PAID",
       },
+      include: {
+        customer: {
+          select: { id: true, name: true, phone: true, membershipTier: true },
+        },
+        branch: {
+          select: { id: true, name: true, address: true },
+        },
+        appointment: {
+          select: {
+            service: { select: { name: true } },
+            therapist: { select: { name: true } },
+            roomBed: { select: { name: true } },
+          },
+        },
+      },
     });
 
     // g. Reward customer loyalty points (+50 pts)
@@ -280,14 +484,21 @@ export async function completeAppointmentTransaction(
       commission: {
         therapistId: apt.therapistId,
         therapistName: apt.therapist.name,
-        commissionAmount,
-        rate: commissionRate,
+        commissionAmount: commissionInfo.commissionAmount,
+        rate: commissionInfo.rate,
       },
       invoice: {
         id: createdInvoice.id,
         invoiceNumber: createdInvoice.invoiceNumber,
+        appointmentId: createdInvoice.appointmentId,
+        totalAmount: createdInvoice.totalAmount,
+        discountAmount: createdInvoice.discountAmount,
         finalAmount: createdInvoice.finalAmount,
         paymentMethod: createdInvoice.paymentMethod,
+        createdAt: createdInvoice.createdAt,
+        customer: createdInvoice.customer,
+        branch: createdInvoice.branch,
+        appointment: createdInvoice.appointment,
       },
     };
   });

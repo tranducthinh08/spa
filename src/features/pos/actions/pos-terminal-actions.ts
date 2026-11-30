@@ -45,7 +45,7 @@ export async function getPosTerminalDataAction(
           therapist: true,
           roomBed: true,
           service: true,
-          customerPackage: true,
+          customerPackage: { include: { service: true } },
           branch: true,
         },
         orderBy: { startTime: "asc" },
@@ -103,7 +103,7 @@ export async function getPosTerminalDataAction(
           therapist: true,
           roomBed: true,
           service: true,
-          customerPackage: true,
+          customerPackage: { include: { service: true } },
           branch: true,
         },
       });
@@ -148,12 +148,23 @@ export async function checkoutAppointmentAction(params: {
     const apt = await prisma.appointment.findUnique({
       where: { id: params.appointmentId },
       include: {
-        service: { select: { singlePrice: true } },
+        service: { select: { singlePrice: true, packagePrice: true } },
         customer: { select: { membershipTier: true } },
+        customerPackage: { include: { service: true } },
       },
     });
     if (!apt) {
       return { success: false, error: "Không tìm thấy ca trị liệu." };
+    }
+
+    // Early-exit guard: cannot redeem a PENDING_PAYMENT package (must pay first)
+    const isPendingPackage = apt.customerPackage?.status === "PENDING_PAYMENT";
+    if (isPendingPackage && params.paymentMethod === "PACKAGE_REDEMPTION") {
+      return {
+        success: false,
+        error:
+          "Thẻ liệu trình này chưa thanh toán. Vui lòng chọn VietQR, Tiền mặt hoặc Quẹt thẻ để kích hoạt gói và hoàn tất buổi 1.",
+      };
     }
 
     if (session.role !== "SUPER_ADMIN" && session.branchId && apt.branchId !== session.branchId) {
@@ -163,6 +174,11 @@ export async function checkoutAppointmentAction(params: {
       };
     }
 
+    const discountBasePrice = isPendingPackage
+      ? apt.customerPackage?.service?.packagePrice ||
+        apt.service.packagePrice ||
+        apt.service.singlePrice
+      : apt.service.singlePrice;
     let safeDiscount = Math.max(0, params.discountAmount || 0);
     if (params.paymentMethod !== "PACKAGE_REDEMPTION" && session.role === "RECEPTIONIST") {
       const tierPct =
@@ -171,7 +187,7 @@ export async function checkoutAppointmentAction(params: {
           : apt.customer.membershipTier === "GOLD"
           ? 0.1
           : 0.05;
-      const maxReceptionistDiscount = Math.round(apt.service.singlePrice * tierPct);
+      const maxReceptionistDiscount = Math.round(discountBasePrice * tierPct);
       safeDiscount = Math.min(safeDiscount, maxReceptionistDiscount);
     }
 
@@ -182,6 +198,7 @@ export async function checkoutAppointmentAction(params: {
 
     safeRevalidatePath("/admin/pos");
     safeRevalidatePath("/admin/appointments");
+    safeRevalidatePath("/admin/customers");
     safeRevalidatePath("/admin/dashboard");
     safeRevalidatePath("/admin/inventory");
 
@@ -285,7 +302,16 @@ export async function sellPackageAction(params: {
     safeRevalidatePath("/admin/customers");
     safeRevalidatePath("/admin/dashboard");
 
-    return { success: true, data: transactionResult };
+    return {
+      success: true,
+      data: {
+        ...transactionResult,
+        invoice: {
+          ...transactionResult.invoice,
+          packageLabel: `Mua Gói ${totalSessions} Buổi ${service.name}`,
+        },
+      },
+    };
   } catch (error: any) {
     console.error("sellPackageAction error:", error);
     return { success: false, error: error.message };

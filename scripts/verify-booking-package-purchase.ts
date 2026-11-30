@@ -4,6 +4,7 @@ import {
   linkPackageToAppointmentTransaction,
   transitionAppointmentStatusTransaction,
 } from "../src/features/appointments/model/appointment-lifecycle";
+import { completeAppointmentTransaction } from "../src/features/appointments/model/complete-session";
 import {
   fetchCustomerDetailForCrm,
   fetchCustomersForCrm,
@@ -35,6 +36,7 @@ async function run() {
 
   const createdAppointmentIds: string[] = [];
   const createdPackageIds: string[] = [];
+  const inventorySnapshots: Array<{ branchId: string; productId: string; quantity: number }> = [];
   let createdNoPkgServiceId: string | null = null;
   let createdCustomerId: string | null = null;
 
@@ -50,15 +52,37 @@ async function run() {
   };
 
   try {
-    console.log("=== Task 1 Verification: Booking Package Purchase, Lifecycle & CRM Isolation ===");
+    console.log("=== Task 1 & 2 Verification: Booking Package Purchase, Lifecycle, CRM & POS Activation ===");
 
     const branch = await prisma.branch.findFirst({ where: { status: "ACTIVE" } });
     const service = await prisma.service.findFirst({
-      where: { packagePrice: { gt: 0 } },
+      where: {
+        packagePrice: { gt: 0 },
+        consumables: { some: {} },
+      },
+      include: { consumables: { include: { product: true } } },
       orderBy: { createdAt: "asc" },
-    });
+    }) ||
+    (await prisma.service.findFirst({
+      where: { packagePrice: { gt: 0 } },
+      include: { consumables: { include: { product: true } } },
+      orderBy: { createdAt: "asc" },
+    }));
     if (!branch || !service) {
       throw new Error("Missing active branch or packaged service in database.");
+    }
+
+    for (const c of service.consumables) {
+      const inv = await prisma.branchInventory.findUnique({
+        where: { branchId_productId: { branchId: branch.id, productId: c.productId } },
+      });
+      if (inv) {
+        inventorySnapshots.push({
+          branchId: branch.id,
+          productId: c.productId,
+          quantity: inv.quantity,
+        });
+      }
     }
 
     const therapist = await prisma.user.findFirst({
@@ -292,14 +316,279 @@ async function run() {
       assert(false, "6. Re-linking appointment deletes orphan PENDING_PAYMENT package", res6.error || "Booking failed");
     }
 
+    // 7. Test 7 (Task 2): PACKAGE_REDEMPTION is rejected on PENDING_PAYMENT package
+    const slot7 = buildFutureVNWindow(49, 10, service.durationMinutes);
+    const res7 = await createBookingAction({
+      branchId: branch.id,
+      serviceId: service.id,
+      therapistId: therapist.id,
+      roomBedId: roomBed.id,
+      startTime: slot7.startTime,
+      endTime: slot7.endTime,
+      customerName: testCustomerName,
+      customerPhone: testPhone,
+      customerEmail: testEmail,
+      purchasePackage: true,
+    });
+    assert(Boolean(res7.success && res7.data?.id), "7.0 Create pending-package booking for POS tests", res7.error);
+    if (res7.data?.id) {
+      const apt7Id = res7.data.id;
+      createdAppointmentIds.push(apt7Id);
+      const apt7Pre = await prisma.appointment.findUnique({ where: { id: apt7Id } });
+      if (apt7Pre?.customerPackageId) createdPackageIds.push(apt7Pre.customerPackageId);
+
+      let redeemErr = "";
+      try {
+        await completeAppointmentTransaction({
+          appointmentId: apt7Id,
+          paymentMethod: "PACKAGE_REDEMPTION",
+        });
+      } catch (err: any) {
+        redeemErr = err?.message || "";
+      }
+      assert(
+        redeemErr.toLowerCase().includes("chưa thanh toán"),
+        "7a. completeAppointmentTransaction rejects PACKAGE_REDEMPTION on PENDING_PAYMENT package",
+        redeemErr || "Did not throw"
+      );
+
+      // Verify package stays PENDING_PAYMENT and appointment is not COMPLETED
+      const apt7AfterFail = await prisma.appointment.findUnique({
+        where: { id: apt7Id },
+        include: { customerPackage: true },
+      });
+      assert(
+        apt7AfterFail?.status === "CONFIRMED" &&
+          apt7AfterFail?.customerPackage?.status === "PENDING_PAYMENT",
+        "7b. Failed PACKAGE_REDEMPTION rolls back appointment & package status"
+      );
+
+      // 8. Test 8 (Task 2): Activate PENDING_PAYMENT with BANK_TRANSFER + 500,000 discount
+      const pointsBefore = (await prisma.user.findUnique({ where: { id: testCustomer.id } }))?.loyaltyPoints || 0;
+      const result8 = await completeAppointmentTransaction({
+        appointmentId: apt7Id,
+        paymentMethod: "BANK_TRANSFER",
+        discountAmount: 500000,
+      });
+
+      const expectedPkgPrice = service.packagePrice!;
+      const expectedSessions = service.packageSessions || 10;
+      const pkg8Db = await prisma.customerPackage.findUnique({
+        where: { id: apt7Pre!.customerPackageId! },
+      });
+
+      assert(
+        pkg8Db?.status === (expectedSessions <= 1 ? "EXHAUSTED" : "ACTIVE") &&
+          pkg8Db?.usedSessions === 1 &&
+          pkg8Db?.remainingSessions === Math.max(0, expectedSessions - 1),
+        "8a. Package activates (ACTIVE, used=1, remaining=N-1) on BANK_TRANSFER checkout",
+        JSON.stringify(pkg8Db)
+      );
+
+      const pkgInvoices = await prisma.invoice.findMany({
+        where: { customerId: testCustomer.id, appointmentId: null },
+      });
+      const pkgInv = pkgInvoices.find((inv) => inv.id === result8.invoice.id);
+      assert(
+        Boolean(pkgInv) &&
+          pkgInv!.status === "PAID" &&
+          pkgInv!.appointmentId === null &&
+          pkgInv!.totalAmount === expectedPkgPrice &&
+          pkgInv!.discountAmount === 500000 &&
+          pkgInv!.finalAmount === expectedPkgPrice - 500000 &&
+          pkgInv!.paymentMethod === "BANK_TRANSFER" &&
+          result8.invoice.finalAmount === expectedPkgPrice - 500000,
+        "8b. Creates PAID package invoice (appointmentId: null) with packagePrice & discount, returned in result.invoice",
+        JSON.stringify({ pkgInv, resInvoice: result8.invoice })
+      );
+
+      const sessionInv = await prisma.invoice.findUnique({ where: { appointmentId: apt7Id } });
+      assert(
+        Boolean(sessionInv) &&
+          sessionInv!.status === "PAID" &&
+          sessionInv!.finalAmount === 0 &&
+          sessionInv!.paymentMethod === "PACKAGE_REDEMPTION",
+        "8c. Creates Session 1 PAID redemption invoice (0 VND, PACKAGE_REDEMPTION)",
+        JSON.stringify(sessionInv)
+      );
+
+      const commission8 = await prisma.staffCommission.findUnique({ where: { appointmentId: apt7Id } });
+      const expectedCommission = Math.round(service.singlePrice * (therapist.commissionRate || 0.1));
+      assert(
+        Boolean(commission8) && commission8!.commissionAmount === expectedCommission,
+        "8d. Creates StaffCommission based on service.singlePrice * rate",
+        `expected=${expectedCommission}, got=${commission8?.commissionAmount}`
+      );
+
+      if (service.consumables.length > 0 && inventorySnapshots.length > 0) {
+        const snap = inventorySnapshots[0];
+        const invAfter = await prisma.branchInventory.findUnique({
+          where: { branchId_productId: { branchId: branch.id, productId: snap.productId } },
+        });
+        const cons = service.consumables.find((c) => c.productId === snap.productId)!;
+        assert(
+          invAfter?.quantity === snap.quantity - cons.quantity,
+          "8e. Deducts ServiceConsumable from BranchInventory",
+          `before=${snap.quantity}, after=${invAfter?.quantity}, expectedDelta=-${cons.quantity}`
+        );
+      }
+
+      const pointsAfter = (await prisma.user.findUnique({ where: { id: testCustomer.id } }))?.loyaltyPoints || 0;
+      assert(
+        pointsAfter - pointsBefore === 250,
+        "8f. Increments customer loyaltyPoints by +250 (200 package + 50 session 1)",
+        `delta=${pointsAfter - pointsBefore}`
+      );
+    }
+
+    // 9. Test 9 (Task 2): Discount clamping bounds [0, packagePrice] for oversized & negative discounts
+    const slot9a = buildFutureVNWindow(50, 10, service.durationMinutes);
+    const res9a = await createBookingAction({
+      branchId: branch.id,
+      serviceId: service.id,
+      therapistId: therapist.id,
+      roomBedId: roomBed.id,
+      startTime: slot9a.startTime,
+      endTime: slot9a.endTime,
+      customerName: testCustomerName,
+      customerPhone: testPhone,
+      customerEmail: testEmail,
+      purchasePackage: true,
+    });
+    if (res9a.data?.id) {
+      createdAppointmentIds.push(res9a.data.id);
+      const apt9a = await prisma.appointment.findUnique({ where: { id: res9a.data.id } });
+      if (apt9a?.customerPackageId) createdPackageIds.push(apt9a.customerPackageId);
+      const out9a = await completeAppointmentTransaction({
+        appointmentId: res9a.data.id,
+        paymentMethod: "CASH",
+        discountAmount: 999999999,
+      });
+      assert(
+        out9a.invoice.discountAmount === service.packagePrice && out9a.invoice.finalAmount === 0,
+        "9a. Oversized discount clamps discountAmount to packagePrice and finalAmount to 0",
+        JSON.stringify(out9a.invoice)
+      );
+    } else {
+      assert(false, "9a. Oversized discount clamp booking failed", res9a.error);
+    }
+
+    const slot9b = buildFutureVNWindow(51, 10, service.durationMinutes);
+    const res9b = await createBookingAction({
+      branchId: branch.id,
+      serviceId: service.id,
+      therapistId: therapist.id,
+      roomBedId: roomBed.id,
+      startTime: slot9b.startTime,
+      endTime: slot9b.endTime,
+      customerName: testCustomerName,
+      customerPhone: testPhone,
+      customerEmail: testEmail,
+      purchasePackage: true,
+    });
+    if (res9b.data?.id) {
+      createdAppointmentIds.push(res9b.data.id);
+      const apt9b = await prisma.appointment.findUnique({ where: { id: res9b.data.id } });
+      if (apt9b?.customerPackageId) createdPackageIds.push(apt9b.customerPackageId);
+      const out9b = await completeAppointmentTransaction({
+        appointmentId: res9b.data.id,
+        paymentMethod: "CARD",
+        discountAmount: -100,
+      });
+      assert(
+        out9b.invoice.discountAmount === 0 && out9b.invoice.finalAmount === service.packagePrice,
+        "9b. Negative discount clamps discountAmount to 0 and finalAmount to packagePrice",
+        JSON.stringify(out9b.invoice)
+      );
+    } else {
+      assert(false, "9b. Negative discount clamp booking failed", res9b.error);
+    }
+
+    // 10. Test 10 (Regression - SINGLE session booking + CASH checkout)
+    const slot10 = buildFutureVNWindow(52, 10, service.durationMinutes);
+    const res10 = await createBookingAction({
+      branchId: branch.id,
+      serviceId: service.id,
+      therapistId: therapist.id,
+      roomBedId: roomBed.id,
+      startTime: slot10.startTime,
+      endTime: slot10.endTime,
+      customerName: testCustomerName,
+      customerPhone: testPhone,
+      customerEmail: testEmail,
+    });
+    assert(Boolean(res10.success && res10.data?.id && !res10.data?.purchasedPackageCode), "10a. SINGLE booking succeeds without creating package");
+    if (res10.data?.id) {
+      createdAppointmentIds.push(res10.data.id);
+      const pointsPre10 = (await prisma.user.findUnique({ where: { id: testCustomer.id } }))?.loyaltyPoints || 0;
+      const out10 = await completeAppointmentTransaction({
+        appointmentId: res10.data.id,
+        paymentMethod: "CASH",
+        discountAmount: 50000,
+      });
+      const pointsPost10 = (await prisma.user.findUnique({ where: { id: testCustomer.id } }))?.loyaltyPoints || 0;
+      assert(
+        out10.invoice.paymentMethod === "CASH" &&
+          out10.invoice.discountAmount === 50000 &&
+          out10.invoice.finalAmount === Math.max(0, service.singlePrice - 50000) &&
+          !out10.packageDeduction &&
+          pointsPost10 - pointsPre10 === 50,
+        "10b. SINGLE checkout charges singlePrice - discount, +50 pts, no package deduction",
+        JSON.stringify({ invoice: out10.invoice, deltaPts: pointsPost10 - pointsPre10 })
+      );
+    }
+
+    // 11. Test 11 (Regression - Existing ACTIVE package redemption)
+    const slot11 = buildFutureVNWindow(53, 10, service.durationMinutes);
+    const res11 = await createBookingAction({
+      branchId: branch.id,
+      serviceId: service.id,
+      therapistId: therapist.id,
+      roomBedId: roomBed.id,
+      startTime: slot11.startTime,
+      endTime: slot11.endTime,
+      customerName: testCustomerName,
+      customerPhone: testPhone,
+      customerEmail: testEmail,
+      customerPackageId: existingActivePkg.id,
+    });
+    assert(Boolean(res11.success && res11.data?.id), "11a. ACTIVE package booking succeeds");
+    if (res11.data?.id) {
+      createdAppointmentIds.push(res11.data.id);
+      const out11 = await completeAppointmentTransaction({
+        appointmentId: res11.data.id,
+      });
+      const pkgAfter11 = await prisma.customerPackage.findUnique({ where: { id: existingActivePkg.id } });
+      assert(
+        out11.invoice.paymentMethod === "PACKAGE_REDEMPTION" &&
+          out11.invoice.finalAmount === 0 &&
+          out11.packageDeduction?.usedSessions === 1 &&
+          pkgAfter11?.usedSessions === 1 &&
+          pkgAfter11?.remainingSessions === existingActivePkg.totalSessions - 1,
+        "11b. ACTIVE package checkout deducts 1 session and issues 0 VND PACKAGE_REDEMPTION invoice",
+        JSON.stringify({ invoice: out11.invoice, pkgAfter11 })
+      );
+    }
+
     if (failures.length > 0) {
       console.error(`\nFAILED (${failures.length} assertions):\n - ${failures.join("\n - ")}`);
       process.exitCode = 1;
     } else {
-      console.log("\nALL TASK 1 VERIFICATION ASSERTIONS PASSED!");
+      console.log("\nALL TASK 1 & TASK 2 VERIFICATION ASSERTIONS PASSED!");
     }
   } finally {
-    // Cleanup all test records
+    // Cleanup all test records & restore inventory snapshots
+    for (const snap of inventorySnapshots) {
+      await prisma.branchInventory.updateMany({
+        where: { branchId: snap.branchId, productId: snap.productId },
+        data: { quantity: snap.quantity },
+      });
+    }
+    if (createdCustomerId) {
+      await prisma.invoice.deleteMany({
+        where: { customerId: createdCustomerId },
+      });
+    }
     if (createdAppointmentIds.length > 0) {
       await prisma.staffCommission.deleteMany({
         where: { appointmentId: { in: createdAppointmentIds } },

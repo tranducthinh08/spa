@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, CheckCircle2, Sparkles, Receipt } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Sparkles, Receipt, ShoppingBag } from "lucide-react";
 import { BookingWizardStep1Branch } from "@/features/booking/ui/booking-wizard-step1-branch";
 import { BookingWizardStep2Service } from "@/features/booking/ui/booking-wizard-step2-service";
 import {
@@ -60,6 +60,15 @@ export function BookingWizardContainer({
 
   const allServices = useMemo(() => categories.flatMap((c) => c.services), [categories]);
 
+  // Services that support packages (for BUY_PACKAGE mode)
+  const packageServices = useMemo(
+    () =>
+      allServices.filter(
+        (s) => Boolean(s.packagePrice) && s.packagePrice > 0 && (s.packageSessions ?? 0) > 0
+      ),
+    [allServices]
+  );
+
   const resolvedInitialPkg = initialPackageId
     ? initialPackages.find((p) => p.id === initialPackageId) || initialPackages[0]
     : initialPackages[0];
@@ -71,13 +80,42 @@ export function BookingWizardContainer({
     allServices[0]?.id ||
     "";
 
+  type BookingMode = "SINGLE" | "REDEEM_PACKAGE" | "BUY_PACKAGE";
+
+  const initialResolvedPkgId =
+    initialServiceId && !initialPackageId ? null : resolvedInitialPkg?.id || null;
+  const defaultBookingMode: BookingMode = initialResolvedPkgId ? "REDEEM_PACKAGE" : "SINGLE";
+
+  const [bookingMode, setBookingMode] = useState<BookingMode>(defaultBookingMode);
   const [currentStep, setCurrentStep] = useState(1);
   const [selectedBranchId, setSelectedBranchId] = useState(branches[0]?.id || "");
   const [selectedServiceId, setSelectedServiceId] = useState(defaultServiceId);
-  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(
-    initialServiceId && !initialPackageId ? null : resolvedInitialPkg?.id || null
-  );
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(initialResolvedPkgId);
   const [customerPackages, setCustomerPackages] = useState(initialPackages);
+
+  const handleModeChange = (mode: "NEW_SERVICE" | "REDEEM_PACKAGE" | "BUY_PACKAGE") => {
+    const mapped: BookingMode =
+      mode === "NEW_SERVICE" ? "SINGLE" : mode === "REDEEM_PACKAGE" ? "REDEEM_PACKAGE" : "BUY_PACKAGE";
+    setBookingMode(mapped);
+    setErrorMessage(null);
+    if (mapped === "BUY_PACKAGE") {
+      // Auto-select first packageService if current service has no packagePrice
+      const currentSrv = allServices.find((s) => s.id === selectedServiceId);
+      if (!currentSrv || !(currentSrv.packagePrice > 0)) {
+        const firstPkg = packageServices[0];
+        if (firstPkg) setSelectedServiceId(firstPkg.id);
+      }
+      setSelectedPackageId(null);
+    } else if (mapped === "SINGLE") {
+      setSelectedPackageId(null);
+    } else if (mapped === "REDEEM_PACKAGE") {
+      const activeList = customerPackages.filter((p) => p.status !== "PENDING_PAYMENT");
+      if (!selectedPackageId && activeList.length > 0) {
+        setSelectedServiceId(activeList[0].serviceId);
+        setSelectedPackageId(activeList[0].id);
+      }
+    }
+  };
 
   // Branch-filtered resources
   const currentService = allServices.find((s) => s.id === selectedServiceId);
@@ -224,6 +262,10 @@ export function BookingWizardContainer({
   const handleNext = () => {
     setErrorMessage(null);
     if (currentStep === 2) {
+      if (bookingMode === "BUY_PACKAGE" && !(currentService?.packagePrice > 0)) {
+        setErrorMessage("Vui lòng chọn liệu trình có hỗ trợ gói nhiều buổi trước khi tiếp tục.");
+        return;
+      }
       const currentNow = Date.now();
       if (
         !selectedTimeSlot ||
@@ -289,7 +331,8 @@ export function BookingWizardContainer({
       endTime: end.toISOString(),
       customerName,
       customerPhone,
-      customerPackageId: selectedPackageId || undefined,
+      customerPackageId: bookingMode === "BUY_PACKAGE" ? undefined : selectedPackageId || undefined,
+      purchasePackage: bookingMode === "BUY_PACKAGE" ? true : undefined,
       healthNotes,
     });
 
@@ -352,6 +395,23 @@ export function BookingWizardContainer({
             <span className="font-semibold">{bookingSuccessData.roomName}</span>
           </div>
         </div>
+
+        {/* Purchased package code banner */}
+        {bookingSuccessData.purchasedPackageCode && (
+          <div className="p-3 rounded-xl bg-[#FED488]/25 border border-[#C5A059]/50 flex items-start gap-2 text-left">
+            <ShoppingBag className="w-4 h-4 text-[#C5A059] shrink-0 mt-0.5" />
+            <div className="text-xs text-[#775A19] leading-relaxed">
+              <span className="font-bold text-[#032517]">
+                Gói {bookingSuccessData.packageSessions ?? ""} buổi đã được tạo
+              </span>
+              {" • "}Mã:{" "}
+              <span className="font-mono font-bold text-[#1B3B2B]">
+                {bookingSuccessData.purchasedPackageCode}
+              </span>
+              {" • "}Chờ thanh toán tại POS để kích hoạt
+            </div>
+          </div>
+        )}
 
         <div className="pt-2 space-y-2.5">
           {!isTherapist ? (
@@ -454,6 +514,14 @@ export function BookingWizardContainer({
               setSelectedPackageId(pkgId || null);
             }}
             onSearchPhonePackages={handleSearchPhonePackages}
+            onModeChange={handleModeChange}
+            initialMode={
+              bookingMode === "BUY_PACKAGE"
+                ? "BUY_PACKAGE"
+                : bookingMode === "REDEEM_PACKAGE"
+                ? "REDEEM_PACKAGE"
+                : "NEW_SERVICE"
+            }
           />
         )}
 
@@ -499,6 +567,9 @@ export function BookingWizardContainer({
             healthNotes={healthNotes}
             onChangeHealthNotes={setHealthNotes}
             errorMessage={errorMessage}
+            isPackagePurchase={bookingMode === "BUY_PACKAGE"}
+            packageSessions={currentService?.packageSessions}
+            packagePrice={currentService?.packagePrice}
           />
         )}
       </div>

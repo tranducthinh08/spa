@@ -136,7 +136,8 @@ export function AppointmentInspector({
     const res = await updateAppointmentStatusAction(appointment.id, newStatus, {
       postSessionFeedback: feedback.trim() || undefined,
       rating,
-      paymentMethod: linkedPackage ? "PACKAGE_REDEMPTION" : paymentMethod,
+      paymentMethod:
+        linkedPackage && !isPendingPackage ? "PACKAGE_REDEMPTION" : paymentMethod,
     });
     setLoading(false);
     if (!res.success) {
@@ -220,6 +221,7 @@ export function AppointmentInspector({
     (p: any) => p.status === "ACTIVE" && p.remainingSessions > 0
   );
   const linkedPackage = appointment.customerPackage;
+  const isPendingPackage = linkedPackage?.status === "PENDING_PAYMENT";
   const vitals = parseBiometrics(appointment.healthNotes);
   const isCrossBranchRoom =
     appointment.roomBed?.branchId &&
@@ -285,7 +287,14 @@ export function AppointmentInspector({
         <div className="font-semibold text-[#032517] flex items-center justify-between gap-2">
           <span className="truncate">{appointment.service?.name}</span>
           <span className="text-[#775A19] font-bold shrink-0">
-            {formatVND(appointment.service?.singlePrice || 0)}
+            {formatVND(
+              isPendingPackage
+                ? linkedPackage?.service?.packagePrice ||
+                    appointment.service?.packagePrice ||
+                    appointment.service?.singlePrice ||
+                    0
+                : appointment.service?.singlePrice || 0
+            )}
           </span>
         </div>
         <div className="flex items-center justify-between text-[#424843] text-[11px] gap-2">
@@ -461,10 +470,24 @@ export function AppointmentInspector({
         </div>
 
         {linkedPackage ? (
-          <div className="bg-purple-50 p-3 rounded-xl border border-purple-200 text-purple-950 space-y-2">
+          <div
+            className={`p-3 rounded-xl border space-y-2 ${
+              isPendingPackage
+                ? "bg-amber-50 border-amber-300 text-amber-950"
+                : "bg-purple-50 border-purple-200 text-purple-950"
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-[11px] flex items-center gap-1 text-purple-900 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 text-purple-700 shrink-0" />
+              <span
+                className={`font-bold text-[11px] flex items-center gap-1 min-w-0 ${
+                  isPendingPackage ? "text-amber-900" : "text-purple-900"
+                }`}
+              >
+                <Sparkles
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isPendingPackage ? "text-amber-700" : "text-purple-700"
+                  }`}
+                />
                 <span className="truncate">
                   {linkedPackage.code} • {linkedPackage.service?.name || "Thẻ Hoàng Gia"}
                 </span>
@@ -477,15 +500,19 @@ export function AppointmentInspector({
                   className="text-[10px] text-red-700 hover:text-red-900 flex items-center gap-0.5 underline shrink-0"
                 >
                   <Unlink className="w-3 h-3" />
-                  <span>Hủy dùng thẻ</span>
+                  <span>{isPendingPackage ? "Hủy mua gói" : "Hủy dùng thẻ"}</span>
                 </button>
               )}
             </div>
 
             <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-purple-900">
+              <div
+                className={`flex justify-between text-[11px] ${
+                  isPendingPackage ? "text-amber-900" : "text-purple-900"
+                }`}
+              >
                 <span>
-                  Đã dùng:{" "}
+                  {isPendingPackage ? "Số buổi gói:" : "Đã dùng:"}{" "}
                   <strong>
                     {linkedPackage.usedSessions}/{linkedPackage.totalSessions} buổi
                   </strong>
@@ -494,7 +521,11 @@ export function AppointmentInspector({
                   Còn lại: {linkedPackage.remainingSessions} buổi
                 </span>
               </div>
-              <div className="w-full bg-purple-200 h-1.5 rounded-full overflow-hidden">
+              <div
+                className={`w-full h-1.5 rounded-full overflow-hidden ${
+                  isPendingPackage ? "bg-amber-200" : "bg-purple-200"
+                }`}
+              >
                 <div
                   className="bg-[#1B3B2B] h-full rounded-full"
                   style={{
@@ -506,9 +537,18 @@ export function AppointmentInspector({
               </div>
             </div>
 
-            <div className="text-[10px] text-purple-800 bg-white/70 p-1.5 rounded-lg border border-purple-200/60 font-medium">
-              ✓ Ca này tự động trừ 1 buổi khi bấm Hoàn tất (Hóa đơn thu: 0 ₫).
-            </div>
+            {isPendingPackage ? (
+              <div className="text-[10px] text-amber-950 bg-white/80 p-1.5 rounded-lg border border-amber-300 font-semibold">
+                ⏳ Thẻ Chờ Thanh Toán Tại POS •{" "}
+                {formatVND(
+                  linkedPackage.service?.packagePrice || appointment.service?.packagePrice || 0
+                )}
+              </div>
+            ) : (
+              <div className="text-[10px] text-purple-800 bg-white/70 p-1.5 rounded-lg border border-purple-200/60 font-medium">
+                ✓ Ca này tự động trừ 1 buổi khi bấm Hoàn tất (Hóa đơn thu: 0 ₫).
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -611,9 +651,11 @@ export function AppointmentInspector({
             className="w-full p-2 rounded-lg border border-[#E5E2DD] bg-white text-[11px]"
           />
 
-          {!linkedPackage && (
+          {(!linkedPackage || isPendingPackage) && (
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#424843]">Thanh toán đơn:</span>
+              <span className="text-[11px] font-semibold text-[#424843]">
+                {isPendingPackage ? "Thanh toán gói + Buổi 1:" : "Thanh toán đơn:"}
+              </span>
               <select
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value as any)}
@@ -671,7 +713,11 @@ export function AppointmentInspector({
               className="w-full py-2 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 font-semibold text-[11px] transition flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Hoàn tất nhanh tại chỗ (Trừ Thẻ + Kho + Hoa Hồng)</span>
+              <span>
+                {isPendingPackage
+                  ? "Hoàn tất nhanh tại chỗ (Kích hoạt gói + Kho + Hoa Hồng)"
+                  : "Hoàn tất nhanh tại chỗ (Trừ Thẻ + Kho + Hoa Hồng)"}
+              </span>
             </button>
           </>
         ) : (

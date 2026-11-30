@@ -9,6 +9,7 @@ import {
   Crown,
   Search,
   ArrowRight,
+  ShoppingBag,
 } from "lucide-react";
 import { formatVND } from "@/shared/lib/utils";
 import { checkoutAppointmentAction } from "@/features/pos/actions/pos-terminal-actions";
@@ -21,8 +22,12 @@ interface PosCheckoutTerminalProps {
 }
 
 const getDefaultPaymentMethod = (apt: any): "BANK_TRANSFER" | "PACKAGE_REDEMPTION" => {
+  if (apt?.customerPackage?.status === "PENDING_PAYMENT") {
+    return "BANK_TRANSFER";
+  }
   const hasMatchingPkg = apt?.customer?.customerPackages?.some(
-    (pkg: any) => pkg.serviceId === apt?.serviceId && pkg.remainingSessions > 0
+    (pkg: any) =>
+      pkg.status === "ACTIVE" && pkg.serviceId === apt?.serviceId && pkg.remainingSessions > 0
   );
   return apt?.customerPackageId || hasMatchingPkg
     ? "PACKAGE_REDEMPTION"
@@ -80,17 +85,39 @@ export function PosCheckoutTerminal({
     }
   };
 
+  const isPendingPackagePurchase =
+    selectedApt?.customerPackage?.status === "PENDING_PAYMENT";
+  const pendingPkgSessions =
+    selectedApt?.customerPackage?.totalSessions ||
+    selectedApt?.service?.packageSessions ||
+    10;
   const servicePrice = selectedApt?.service?.singlePrice || 0;
-  const isEligibleForPackage = selectedApt?.customer?.customerPackages?.some(
-    (pkg: any) => pkg.serviceId === selectedApt?.serviceId && pkg.remainingSessions > 0
-  ) || Boolean(selectedApt?.customerPackageId);
+  const packagePrice =
+    selectedApt?.customerPackage?.service?.packagePrice ||
+    selectedApt?.service?.packagePrice ||
+    0;
+  const billBaseAmount = isPendingPackagePurchase ? packagePrice : servicePrice;
+
+  const isEligibleForPackage = isPendingPackagePurchase
+    ? false
+    : selectedApt?.customer?.customerPackages?.some(
+        (pkg: any) =>
+          pkg.status === "ACTIVE" &&
+          pkg.serviceId === selectedApt?.serviceId &&
+          pkg.remainingSessions > 0
+      ) || Boolean(selectedApt?.customerPackageId);
 
   const tierPercent = getTierDiscountPercent(selectedApt?.customer?.membershipTier);
   const autoTierDiscount = Math.round(servicePrice * tierPercent);
-  const appliedDiscount = paymentMethod === "PACKAGE_REDEMPTION"
+  const sanitizedCustomDiscount = Number.isFinite(customDiscount)
+    ? Math.max(0, customDiscount)
+    : 0;
+  const appliedDiscount = isPendingPackagePurchase
+    ? Math.min(billBaseAmount, sanitizedCustomDiscount)
+    : paymentMethod === "PACKAGE_REDEMPTION"
     ? servicePrice
-    : Math.max(autoTierDiscount, customDiscount);
-  const finalAmount = Math.max(0, servicePrice - appliedDiscount);
+    : Math.max(autoTierDiscount, sanitizedCustomDiscount);
+  const finalAmount = Math.max(0, billBaseAmount - appliedDiscount);
   const cashChange = Math.max(0, cashReceived - finalAmount);
 
   const handleSelectApt = (apt: any) => {
@@ -161,6 +188,12 @@ export function PosCheckoutTerminal({
             filteredApts.map((apt) => {
               const isSelected = apt.id === selectedAptId;
               const isRoyal = apt.customer.membershipTier === "ROYAL_VIP";
+              const aptIsPendingPkg = apt.customerPackage?.status === "PENDING_PAYMENT";
+              const aptDisplayPrice = aptIsPendingPkg
+                ? apt.customerPackage?.service?.packagePrice ||
+                  apt.service.packagePrice ||
+                  apt.service.singlePrice
+                : apt.service.singlePrice;
 
               return (
                 <div
@@ -178,12 +211,17 @@ export function PosCheckoutTerminal({
                         {apt.customer.name.charAt(0)}
                       </div>
                       <div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-sm text-[#032517]">{apt.customer.name}</span>
                           {isRoyal && <Crown className="w-3.5 h-3.5 text-amber-600" />}
                           <span className="text-[10px] bg-stone-100 text-stone-600 px-1.5 py-0.2 rounded font-mono">
                             {apt.bookingCode}
                           </span>
+                          {aptIsPendingPkg && (
+                            <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 font-bold px-2 py-0.5 rounded-full">
+                              Mua Gói + Buổi 1
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-stone-500 mt-0.5">
                           {apt.customer.phone} • {apt.branch.name.replace("Plumeria ", "")}
@@ -191,9 +229,9 @@ export function PosCheckoutTerminal({
                       </div>
                     </div>
 
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       <div className="text-sm font-serif font-bold text-[#1B3B2B]">
-                        {formatVND(apt.service.singlePrice)}
+                        {formatVND(aptDisplayPrice)}
                       </div>
                       <span className="text-[10px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded-full inline-block mt-0.5">
                         {apt.status}
@@ -245,6 +283,27 @@ export function PosCheckoutTerminal({
               </div>
             </div>
 
+            {/* Pending Package Purchase Callout */}
+            {isPendingPackagePurchase && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[11px] text-amber-900">
+                    <ShoppingBag className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Đăng Ký Mua Thẻ {pendingPkgSessions} Buổi</span>
+                  </span>
+                  {selectedApt.customerPackage?.code && (
+                    <span className="font-mono text-[10px] font-bold bg-white/80 text-amber-900 px-2 py-0.5 rounded border border-amber-200">
+                      {selectedApt.customerPackage.code}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-emerald-900 font-medium leading-relaxed">
+                  Thu tiền kích hoạt gói &amp; trừ Buổi 1 (Còn{" "}
+                  <strong>{Math.max(0, pendingPkgSessions - 1)} buổi</strong>)
+                </div>
+              </div>
+            )}
+
             {/* Package Redemption Prompt */}
             {isEligibleForPackage && (
               <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 text-purple-900 flex items-center justify-between">
@@ -285,7 +344,9 @@ export function PosCheckoutTerminal({
                       disabled={isDisabled}
                       title={
                         isDisabled
-                          ? "Khách chưa có thẻ liệu trình hợp lệ cho dịch vụ này"
+                          ? isPendingPackagePurchase
+                            ? "Thẻ chưa thanh toán: vui lòng thu tiền kích hoạt gói"
+                            : "Khách chưa có thẻ liệu trình hợp lệ cho dịch vụ này"
                           : undefined
                       }
                       onClick={() => setPaymentMethodForCurrent(m.id as any)}
@@ -302,6 +363,25 @@ export function PosCheckoutTerminal({
                 })}
               </div>
             </div>
+
+            {/* Package Promotional Discount Input */}
+            {isPendingPackagePurchase && (
+              <div className="p-3 bg-[#FAF7F2] rounded-2xl border border-[#E5E2DD] space-y-1.5">
+                <div className="flex justify-between items-center gap-2 text-[11px]">
+                  <span className="font-semibold text-[#775A19]">Chiết khấu khuyến mại gói (VND):</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={billBaseAmount}
+                    step={50000}
+                    value={customDiscount || ""}
+                    onChange={(e) => setCustomDiscount(Math.max(0, Number(e.target.value) || 0))}
+                    placeholder="0"
+                    className="w-36 px-2.5 py-1 rounded-lg border border-[#E5E2DD] bg-white text-right font-bold text-xs text-[#032517]"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Cash Calculator */}
             {paymentMethod === "CASH" && (
@@ -326,11 +406,23 @@ export function PosCheckoutTerminal({
             {/* Price Calculation Summary */}
             <div className="space-y-1.5 pt-2 border-t border-[#E5E2DD] text-xs">
               <div className="flex justify-between text-stone-500">
-                <span>Giá gốc niêm yết:</span>
-                <span>{formatVND(servicePrice)}</span>
+                <span>
+                  {isPendingPackagePurchase
+                    ? `Giá gói ${pendingPkgSessions} buổi:`
+                    : "Giá gốc niêm yết:"}
+                </span>
+                <span>{formatVND(billBaseAmount)}</span>
               </div>
               <div className="flex justify-between text-red-600">
-                <span>Chiết khấu ({paymentMethod === "PACKAGE_REDEMPTION" ? "Thẻ liệu trình" : "VIP Special"}):</span>
+                <span>
+                  Chiết khấu (
+                  {isPendingPackagePurchase
+                    ? "Khuyến mại gói"
+                    : paymentMethod === "PACKAGE_REDEMPTION"
+                    ? "Thẻ liệu trình"
+                    : "VIP Special"}
+                  ):
+                </span>
                 <span>-{formatVND(appliedDiscount)}</span>
               </div>
               <div className="flex justify-between font-bold text-sm text-[#032517] pt-2 border-t border-dashed border-[#E5E2DD]">
