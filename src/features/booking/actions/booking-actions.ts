@@ -23,6 +23,7 @@ export interface CreateBookingInput {
   customerPhone: string;
   customerEmail?: string;
   customerPackageId?: string;
+  purchasePackage?: boolean;
   healthNotes?: string;
 }
 
@@ -56,7 +57,11 @@ export async function createBookingAction(input: CreateBookingInput) {
     const resolvedBranchId = matchedBranch?.id || input.branchId;
 
     // Atomic transaction preventing race conditions (TOCTOU overbooking)
-    const appointment = await prisma.$transaction(async (tx) => {
+    const { appointment, purchasedPkgInfo } = await prisma.$transaction(async (tx) => {
+      if (input.purchasePackage && input.customerPackageId) {
+        throw new Error("Không thể vừa mua thẻ mới vừa dùng thẻ có sẵn trong cùng một yêu cầu.");
+      }
+
       const [branch, service] = await Promise.all([
         tx.branch.findUnique({ where: { id: resolvedBranchId } }),
         tx.service.findUnique({ where: { id: input.serviceId } }),
@@ -113,8 +118,44 @@ export async function createBookingAction(input: CreateBookingInput) {
           },
         }));
 
-      // 3. Validate customerPackageId if provided
-      if (input.customerPackageId) {
+      // 3. Resolve customer package: purchase new PENDING_PAYMENT package or validate existing ACTIVE package
+      let resolvedCustomerPackageId: string | null = null;
+      let purchasedPkgInfo: {
+        code: string;
+        totalSessions: number;
+        packagePrice: number;
+      } | null = null;
+
+      if (input.purchasePackage) {
+        if (!service.packagePrice || service.packagePrice <= 0) {
+          throw new Error("Dịch vụ này chưa hỗ trợ đăng ký theo gói liệu trình.");
+        }
+
+        const totalSessions = service.packageSessions || 10;
+        const expiryDate = new Date();
+        expiryDate.setFullYear(expiryDate.getFullYear() + 1);
+        const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+
+        const createdPkg = await tx.customerPackage.create({
+          data: {
+            code: pkgCode,
+            customerId: customer.id,
+            serviceId: service.id,
+            totalSessions,
+            usedSessions: 0,
+            remainingSessions: totalSessions,
+            expiryDate,
+            status: "PENDING_PAYMENT",
+          },
+        });
+
+        resolvedCustomerPackageId = createdPkg.id;
+        purchasedPkgInfo = {
+          code: createdPkg.code,
+          totalSessions: createdPkg.totalSessions,
+          packagePrice: service.packagePrice,
+        };
+      } else if (input.customerPackageId) {
         const pkg = await tx.customerPackage.findUnique({
           where: { id: input.customerPackageId },
         });
@@ -127,6 +168,7 @@ export async function createBookingAction(input: CreateBookingInput) {
         if (pkg.serviceId !== service.id) {
           throw new Error("Thẻ liệu trình không áp dụng cho dịch vụ đã chọn.");
         }
+        resolvedCustomerPackageId = input.customerPackageId;
       }
 
       // 4. Generate high-entropy Booking Code in Vietnam date (YYYYMMDD)
@@ -135,7 +177,7 @@ export async function createBookingAction(input: CreateBookingInput) {
       const bookingCode = `PLM-${dateStr}-${randomSuffix}`;
 
       // 5. Insert Appointment
-      return await tx.appointment.create({
+      const createdAppointment = await tx.appointment.create({
         data: {
           bookingCode,
           branchId: branch.id,
@@ -143,7 +185,7 @@ export async function createBookingAction(input: CreateBookingInput) {
           therapistId: input.therapistId,
           roomBedId: input.roomBedId,
           serviceId: service.id,
-          customerPackageId: input.customerPackageId || null,
+          customerPackageId: resolvedCustomerPackageId,
           startTime,
           endTime,
           status: "CONFIRMED",
@@ -157,10 +199,15 @@ export async function createBookingAction(input: CreateBookingInput) {
           customer: true,
         },
       });
+
+      return { appointment: createdAppointment, purchasedPkgInfo };
     });
 
     safeRevalidatePath("/admin/appointments");
     safeRevalidatePath("/admin/dashboard");
+    if (purchasedPkgInfo) {
+      safeRevalidatePath("/admin/pos");
+    }
 
     return {
       success: true,
@@ -173,6 +220,13 @@ export async function createBookingAction(input: CreateBookingInput) {
         roomName: appointment.roomBed.name,
         startTime: appointment.startTime,
         endTime: appointment.endTime,
+        ...(purchasedPkgInfo
+          ? {
+              purchasedPackageCode: purchasedPkgInfo.code,
+              packageSessions: purchasedPkgInfo.totalSessions,
+              packagePrice: purchasedPkgInfo.packagePrice,
+            }
+          : {}),
       },
     };
   } catch (error: any) {

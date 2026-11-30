@@ -3,6 +3,11 @@
 import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 import { completeAppointmentTransaction } from "../model/complete-session";
+import {
+  cleanupPendingPackageIfOrphaned,
+  linkPackageToAppointmentTransaction,
+  transitionAppointmentStatusTransaction,
+} from "../model/appointment-lifecycle";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
@@ -387,59 +392,10 @@ export async function updateAppointmentStatusAction(
       return { success: true, data: result };
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
-      if (newStatus === "IN_PROGRESS") {
-        if (currentApt.roomBed.status === "MAINTENANCE") {
-          throw new Error(`Phòng/Cabin ${currentApt.roomBed.name} đang bảo trì, không thể bắt đầu ca.`);
-        }
-        const concurrentInRoom = await tx.appointment.findFirst({
-          where: {
-            roomBedId: currentApt.roomBedId,
-            id: { not: appointmentId },
-            status: "IN_PROGRESS",
-          },
-          include: { customer: { select: { name: true } } },
-        });
-        if (concurrentInRoom) {
-          throw new Error(
-            `Phòng/Cabin ${currentApt.roomBed.name} đang phục vụ ca của ${concurrentInRoom.customer.name}. Vui lòng hoàn tất ca đó hoặc chuyển phòng khác.`
-          );
-        }
-      }
-
-      const nextApt = await tx.appointment.update({
-        where: { id: appointmentId },
-        data: {
-          status: newStatus,
-          healthNotes: extraData?.healthNotes
-            ? `${currentApt.healthNotes || ""}\n${extraData.healthNotes}`.trim()
-            : currentApt.healthNotes,
-        },
-      });
-
-      // Sync room bed status safely
-      if (newStatus === "IN_PROGRESS") {
-        await tx.roomBed.update({
-          where: { id: currentApt.roomBedId },
-          data: { status: "OCCUPIED" },
-        });
-      } else if (currentApt.status === "IN_PROGRESS" && currentApt.roomBed.status !== "MAINTENANCE") {
-        const otherInProgress = await tx.appointment.count({
-          where: {
-            roomBedId: currentApt.roomBedId,
-            id: { not: appointmentId },
-            status: "IN_PROGRESS",
-          },
-        });
-        if (otherInProgress === 0) {
-          await tx.roomBed.update({
-            where: { id: currentApt.roomBedId },
-            data: { status: "AVAILABLE" },
-          });
-        }
-      }
-
-      return nextApt;
+    const updated = await transitionAppointmentStatusTransaction({
+      appointmentId,
+      newStatus,
+      healthNotes: extraData?.healthNotes,
     });
 
     safeRevalidatePath("/admin/appointments");
@@ -648,33 +604,10 @@ export async function linkPackageToAppointmentAction(
       return { success: false, error: "Không thể thay đổi liên kết thẻ cho ca đã hoàn tất hoặc đã hủy." };
     }
 
-    if (customerPackageId !== null) {
-      const pkg = await prisma.customerPackage.findUnique({
-        where: { id: customerPackageId },
-        include: { service: true },
-      });
-      if (!pkg || pkg.customerId !== apt.customerId) {
-        return { success: false, error: "Thẻ liệu trình không thuộc về khách hàng này." };
-      }
-      if (pkg.status !== "ACTIVE" || pkg.remainingSessions <= 0) {
-        return { success: false, error: "Thẻ liệu trình đã hết buổi hoặc không còn hiệu lực." };
-      }
-      if (pkg.serviceId !== apt.serviceId) {
-        return {
-          success: false,
-          error: `Thẻ ${pkg.code} chỉ áp dụng cho "${pkg.service.name}", không khớp dịch vụ của ca này.`,
-        };
-      }
-    }
-
-    const updated = await prisma.appointment.update({
-      where: { id: appointmentId },
-      data: { customerPackageId },
-      include: {
-        customerPackage: { include: { service: true } },
-        service: true,
-      },
-    });
+    const updated = await linkPackageToAppointmentTransaction(
+      appointmentId,
+      customerPackageId
+    );
 
     safeRevalidatePath("/admin/appointments");
     safeRevalidatePath("/admin/pos");
@@ -744,6 +677,12 @@ export async function registerPackageAndLinkAction(params: {
     const resolvedBranchId = matchedBranch?.id || params.branchId;
 
     const transactionResult = await prisma.$transaction(async (tx) => {
+      const freshApt = await tx.appointment.findUnique({
+        where: { id: params.appointmentId },
+        select: { customerPackageId: true },
+      });
+      const previousPackageId = freshApt?.customerPackageId ?? apt.customerPackageId;
+
       // 1. Create CustomerPackage
       const createdPackage = await tx.customerPackage.create({
         data: {
@@ -771,6 +710,10 @@ export async function registerPackageAndLinkAction(params: {
           roomBed: true,
         },
       });
+
+      if (previousPackageId && previousPackageId !== createdPackage.id) {
+        await cleanupPendingPackageIfOrphaned(tx, previousPackageId, params.appointmentId);
+      }
 
       // 3. Create Package Purchase Invoice
       const createdInvoice = await tx.invoice.create({

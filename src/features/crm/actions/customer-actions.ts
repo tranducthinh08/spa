@@ -5,6 +5,10 @@ import { prisma } from "@/shared/lib/prisma";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
+import {
+  fetchCustomerDetailForCrm,
+  fetchCustomersForCrm,
+} from "../model/customer-queries";
 
 export async function getCustomersAction(filters?: {
   search?: string;
@@ -16,41 +20,7 @@ export async function getCustomersAction(filters?: {
       return { success: false, error: "Unauthorized access: Vui lòng đăng nhập cán bộ quản trị." };
     }
 
-    const where: any = { role: "CUSTOMER" };
-
-    if (filters?.tier && filters.tier !== "ALL") {
-      where.membershipTier = filters.tier;
-    }
-
-    if (filters?.search) {
-      where.OR = [
-        { name: { contains: filters.search } },
-        { phone: { contains: filters.search } },
-        { email: { contains: filters.search } },
-      ];
-    }
-
-    const customers = await prisma.user.findMany({
-      where,
-      include: {
-        customerPackages: {
-          include: { service: true },
-        },
-        customerAppointments: {
-          take: 3,
-          orderBy: { startTime: "desc" },
-          include: { service: true, therapist: true },
-        },
-        _count: {
-          select: {
-            customerAppointments: true,
-            customerPackages: true,
-            invoices: true,
-          },
-        },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+    const customers = await fetchCustomersForCrm(filters);
 
     return { success: true, data: customers };
   } catch (error: any) {
@@ -65,35 +35,7 @@ export async function getCustomerDetailAction(id: string) {
       return { success: false, error: "Unauthorized access." };
     }
 
-    const customer = await prisma.user.findUnique({
-      where: { id },
-      include: {
-        customerPackages: {
-          include: { service: true },
-          orderBy: { createdAt: "desc" },
-        },
-        customerAppointments: {
-          include: {
-            service: true,
-            therapist: true,
-            roomBed: true,
-            invoice: true,
-          },
-          orderBy: { startTime: "desc" },
-        },
-        invoices: {
-          orderBy: { createdAt: "desc" },
-          take: 10,
-        },
-        _count: {
-          select: {
-            customerAppointments: true,
-            customerPackages: true,
-            invoices: true,
-          },
-        },
-      },
-    });
+    const customer = await fetchCustomerDetailForCrm(id);
 
     if (!customer) {
       return { success: false, error: "Không tìm thấy thượng khách" };
