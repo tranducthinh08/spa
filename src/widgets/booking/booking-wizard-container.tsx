@@ -6,14 +6,23 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, CheckCircle2, Sparkles, Receipt } from "lucide-react";
 import { BookingWizardStep1Branch } from "@/features/booking/ui/booking-wizard-step1-branch";
 import { BookingWizardStep2Service } from "@/features/booking/ui/booking-wizard-step2-service";
-import { BookingWizardStep3DateTime } from "@/features/booking/ui/booking-wizard-step3-datetime";
+import {
+  BookingWizardStep3DateTime,
+  WIZARD_ALL_SLOTS,
+} from "@/features/booking/ui/booking-wizard-step3-datetime";
 import { BookingWizardStep4Confirm } from "@/features/booking/ui/booking-wizard-step4-confirm";
 import {
   createBookingAction,
   getBusySlotsForDateAction,
   lookupCustomerPackagesAction,
 } from "@/features/booking/actions/booking-actions";
-import { buildVNDateTime, getVNDateString } from "@/shared/lib/utils";
+import {
+  buildVNDateTime,
+  getVNDateString,
+  isPastVNDateTime,
+  pickFirstFutureSlot,
+  shiftVNDateString,
+} from "@/shared/lib/utils";
 
 interface WizardProps {
   branches: Array<any>;
@@ -35,9 +44,9 @@ export function BookingWizardContainer({
   rooms,
   therapists,
   initialPackages = [],
-  initialCustomerPhone = "0988776655",
-  initialCustomerName = "Bà Nguyễn Thị Minh Khai",
-  initialHealthNotes = "Huyết áp cao 135/85 mmHg, nhức mỏi cơ cổ sau khi họp dài.",
+  initialCustomerPhone = "",
+  initialCustomerName = "",
+  initialHealthNotes = "",
   initialPackageId,
   initialServiceId,
   staffRole,
@@ -83,14 +92,30 @@ export function BookingWizardContainer({
   );
 
   // Step 3 state
-  const [selectedDate, setSelectedDate] = useState(() => getVNDateString());
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState("16:30");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const initialSchedule = useMemo(() => {
+    const today = getVNDateString();
+    const firstFutureToday = pickFirstFutureSlot(today, WIZARD_ALL_SLOTS);
+    if (firstFutureToday) {
+      return { date: today, slot: firstFutureToday };
+    }
+    return { date: shiftVNDateString(today, 1), slot: WIZARD_ALL_SLOTS[0] };
+  }, []);
+
+  const [selectedDate, setSelectedDate] = useState(initialSchedule.date);
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState(initialSchedule.slot);
   const [selectedTherapistId, setSelectedTherapistId] = useState("");
   const [selectedRoomId, setSelectedRoomId] = useState("");
   const [busySlots, setBusySlots] = useState<{
     therapistBusy: Array<{ startTime: string; endTime: string }>;
     roomBusy: Array<{ startTime: string; endTime: string }>;
   }>({ therapistBusy: [], roomBusy: [] });
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Step 4 state
   const [customerName, setCustomerName] = useState(initialCustomerName);
@@ -175,11 +200,51 @@ export function BookingWizardContainer({
   const currentTherapist = branchTherapists.find((t) => t.id === effectiveTherapistId);
   const currentRoom = branchRooms.find((r) => r.id === effectiveRoomId);
 
+  const isSlotBusy = (dateStr: string, slot: string) => {
+    if (!slot) return false;
+    const duration = currentService?.durationMinutes || 90;
+    const startMs = buildVNDateTime(dateStr, slot).getTime();
+    const endMs = startMs + duration * 60 * 1000;
+    const overlaps = (list: Array<{ startTime: string; endTime: string }>) =>
+      list.some((b) => {
+        const bStart = new Date(b.startTime).getTime();
+        const bEnd = new Date(b.endTime).getTime();
+        return startMs < bEnd && endMs > bStart;
+      });
+    return overlaps(busySlots.therapistBusy) || overlaps(busySlots.roomBusy);
+  };
+
+  const handleSelectDate = (nextDate: string) => {
+    setErrorMessage(null);
+    setSelectedDate(nextDate);
+    const currentNow = Date.now();
+    if (
+      !selectedTimeSlot ||
+      isPastVNDateTime(buildVNDateTime(nextDate, selectedTimeSlot), currentNow)
+    ) {
+      setSelectedTimeSlot(pickFirstFutureSlot(nextDate, WIZARD_ALL_SLOTS, currentNow));
+    }
+  };
+
   const handleNext = () => {
     setErrorMessage(null);
-    if (currentStep === 3 && (!effectiveTherapistId || !effectiveRoomId)) {
-      setErrorMessage("Vui lòng chọn Chuyên viên Ngự Y và Phòng/Cabin khả dụng tại cơ sở này.");
-      return;
+    if (currentStep === 3) {
+      if (!effectiveTherapistId || !effectiveRoomId) {
+        setErrorMessage("Vui lòng chọn Chuyên viên Ngự Y và Phòng/Cabin khả dụng tại cơ sở này.");
+        return;
+      }
+      if (!selectedTimeSlot) {
+        setErrorMessage("Vui lòng chọn khung giờ trị liệu khả dụng.");
+        return;
+      }
+      if (isPastVNDateTime(buildVNDateTime(selectedDate, selectedTimeSlot), Date.now())) {
+        setErrorMessage("Khung giờ đã chọn đã trôi qua. Vui lòng chọn khung giờ hoặc ngày khác.");
+        return;
+      }
+      if (isSlotBusy(selectedDate, selectedTimeSlot)) {
+        setErrorMessage("Khung giờ này đã kín lịch KTV hoặc Phòng/Cabin. Vui lòng chọn khung giờ khác.");
+        return;
+      }
     }
     if (currentStep < 4) setCurrentStep((prev) => prev + 1);
   };
@@ -194,10 +259,14 @@ export function BookingWizardContainer({
       setErrorMessage("Thiếu thông tin chi nhánh, dịch vụ, KTV hoặc buồng trị liệu.");
       return;
     }
+    const start = buildVNDateTime(selectedDate, selectedTimeSlot);
+    if (!selectedTimeSlot || isPastVNDateTime(start, Date.now())) {
+      setErrorMessage("Khung giờ đã chọn đã trôi qua. Vui lòng quay lại Bước 3 để chọn thời gian mới.");
+      return;
+    }
     setIsSubmitting(true);
     setErrorMessage(null);
 
-    const start = buildVNDateTime(selectedDate, selectedTimeSlot);
     const duration = currentService?.durationMinutes || 90;
     const end = new Date(start.getTime() + duration * 60 * 1000);
 
@@ -381,9 +450,12 @@ export function BookingWizardContainer({
         {currentStep === 3 && (
           <BookingWizardStep3DateTime
             selectedDate={selectedDate}
-            onSelectDate={setSelectedDate}
+            onSelectDate={handleSelectDate}
             selectedTimeSlot={selectedTimeSlot}
-            onSelectTimeSlot={setSelectedTimeSlot}
+            onSelectTimeSlot={(slot) => {
+              setErrorMessage(null);
+              setSelectedTimeSlot(slot);
+            }}
             therapists={branchTherapists}
             selectedTherapistId={effectiveTherapistId}
             onSelectTherapist={setSelectedTherapistId}
@@ -392,6 +464,7 @@ export function BookingWizardContainer({
             onSelectRoom={setSelectedRoomId}
             serviceRequiresAiCabin={Boolean(currentService?.requiresAiCabin)}
             durationMinutes={currentService?.durationMinutes || 90}
+            nowMs={nowMs}
             busySlots={effectiveTherapistId || effectiveRoomId ? busySlots : { therapistBusy: [], roomBusy: [] }}
           />
         )}

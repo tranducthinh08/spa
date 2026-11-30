@@ -4,11 +4,13 @@ import { prisma } from "@/shared/lib/prisma";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
-import { getVNDateString } from "@/shared/lib/utils";
+import { getVNDateString, isPastVNDateTime } from "@/shared/lib/utils";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
   checkBookingConflict,
 } from "../model/conflict-engine";
+
+const STAFF_ROLES = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"];
 
 export interface CreateBookingInput {
   branchId: string;
@@ -35,6 +37,13 @@ export async function createBookingAction(input: CreateBookingInput) {
 
     if (startTime >= endTime) {
       return { success: false, error: "Thời gian kết thúc phải diễn ra sau thời gian bắt đầu." };
+    }
+
+    if (isPastVNDateTime(startTime)) {
+      return {
+        success: false,
+        error: "Không thể đặt lịch cho khung giờ đã qua. Vui lòng chọn thời gian từ hiện tại trở đi.",
+      };
     }
 
     const cleanPhone = input.customerPhone?.trim();
@@ -78,15 +87,22 @@ export async function createBookingAction(input: CreateBookingInput) {
         throw new Error(conflict.reason || "Khung giờ hoặc tài nguyên đã có lịch trùng.");
       }
 
-      // 2. Find or create Customer
-      let customer = await tx.user.findFirst({
+      // 2. Find or create Customer (never attach customer bookings onto internal staff accounts)
+      const existingByContact = await tx.user.findFirst({
         where: {
           OR: [{ phone: cleanPhone }, { email: input.customerEmail?.trim() || "__none__" }],
         },
       });
 
-      if (!customer) {
-        customer = await tx.user.create({
+      if (existingByContact && existingByContact.role !== "CUSTOMER") {
+        throw new Error(
+          "Số điện thoại hoặc email này thuộc tài khoản nhân sự nội bộ, vui lòng dùng thông tin liên hệ của khách hàng."
+        );
+      }
+
+      const customer =
+        existingByContact ||
+        (await tx.user.create({
           data: {
             name: cleanName,
             phone: cleanPhone,
@@ -95,8 +111,7 @@ export async function createBookingAction(input: CreateBookingInput) {
             membershipTier: "SILVER",
             healthNotes: input.healthNotes?.trim() || null,
           },
-        });
-      }
+        }));
 
       // 3. Validate customerPackageId if provided
       if (input.customerPackageId) {
@@ -232,10 +247,10 @@ export async function getBookingWizardDataAction(
         },
         orderBy: { name: "asc" },
       }),
-      customerPhone
+      customerPhone && session && STAFF_ROLES.includes(session.role)
         ? prisma.user
             .findFirst({
-              where: { phone: customerPhone.trim() },
+              where: { phone: customerPhone.trim(), role: "CUSTOMER" },
               include: {
                 customerPackages: {
                   where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
@@ -267,6 +282,12 @@ export async function getBookingInitialCustomerAction(params: {
   packageId?: string;
 }) {
   try {
+    // Only authenticated internal staff may pre-load customer medical notes & profile via URL
+    const session = await getCurrentSessionAction().catch(() => null);
+    if (!session || !STAFF_ROLES.includes(session.role)) {
+      return { success: true, data: null };
+    }
+
     if (params.packageId) {
       const pkg = await prisma.customerPackage.findUnique({
         where: { id: params.packageId },
@@ -281,7 +302,7 @@ export async function getBookingInitialCustomerAction(params: {
           },
         },
       });
-      if (pkg?.customer) {
+      if (pkg?.customer && pkg.customer.role === "CUSTOMER") {
         return {
           success: true,
           data: {
@@ -330,8 +351,11 @@ export async function lookupCustomerPackagesAction(phone: string) {
       return { success: false, error: "Vui lòng nhập số điện thoại." };
     }
 
+    const session = await getCurrentSessionAction().catch(() => null);
+    const isStaff = Boolean(session && STAFF_ROLES.includes(session.role));
+
     const customer = await prisma.user.findFirst({
-      where: { phone: cleanPhone },
+      where: { phone: cleanPhone, role: "CUSTOMER" },
       select: {
         id: true,
         name: true,
@@ -353,17 +377,34 @@ export async function lookupCustomerPackagesAction(phone: string) {
       };
     }
 
+    // Never leak private medical healthNotes or full customer identity to unauthenticated public callers
     return {
       success: true,
       data: {
-        customer: {
-          id: customer.id,
-          name: customer.name,
-          phone: customer.phone,
-          membershipTier: customer.membershipTier,
-          healthNotes: customer.healthNotes,
-        },
-        packages: customer.customerPackages,
+        customer: isStaff
+          ? {
+              id: customer.id,
+              name: customer.name,
+              phone: customer.phone,
+              membershipTier: customer.membershipTier,
+              healthNotes: customer.healthNotes,
+            }
+          : null,
+        packages: customer.customerPackages.map((pkg) => ({
+          id: pkg.id,
+          code: pkg.code,
+          serviceId: pkg.serviceId,
+          totalSessions: pkg.totalSessions,
+          usedSessions: pkg.usedSessions,
+          remainingSessions: pkg.remainingSessions,
+          service: pkg.service
+            ? {
+                id: pkg.service.id,
+                name: pkg.service.name,
+                requiresAiCabin: pkg.service.requiresAiCabin,
+              }
+            : null,
+        })),
       },
     };
   } catch (error: any) {

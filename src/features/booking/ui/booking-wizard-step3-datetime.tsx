@@ -2,7 +2,21 @@
 
 import React from "react";
 import { Calendar, Clock, User, Sparkles, Check, Crown, AlertTriangle } from "lucide-react";
-import { buildVNDateTime, getVNDateString, shiftVNDateString } from "@/shared/lib/utils";
+import {
+  buildVNDateTime,
+  getVNDateString,
+  isPastVNDateTime,
+  shiftVNDateString,
+} from "@/shared/lib/utils";
+
+export const WIZARD_SLOTS_MORNING = ["09:00", "10:30"];
+export const WIZARD_SLOTS_AFTERNOON = ["13:30", "15:00", "16:30"];
+export const WIZARD_SLOTS_EVENING = ["18:00", "19:00"];
+export const WIZARD_ALL_SLOTS = [
+  ...WIZARD_SLOTS_MORNING,
+  ...WIZARD_SLOTS_AFTERNOON,
+  ...WIZARD_SLOTS_EVENING,
+];
 
 interface BusyInterval {
   startTime: string | Date;
@@ -32,6 +46,7 @@ interface Step3Props {
   onSelectRoom: (id: string) => void;
   serviceRequiresAiCabin?: boolean;
   durationMinutes?: number;
+  nowMs?: number;
   busySlots?: {
     therapistBusy: BusyInterval[];
     roomBusy: BusyInterval[];
@@ -51,10 +66,12 @@ export function BookingWizardStep3DateTime({
   onSelectRoom,
   serviceRequiresAiCabin = false,
   durationMinutes = 90,
+  nowMs,
   busySlots,
 }: Step3Props) {
+  const effectiveNow = nowMs ?? Date.now();
   // Generate next 6 days strictly in Vietnam timezone (UTC+7)
-  const todayStr = getVNDateString();
+  const todayStr = getVNDateString(new Date(effectiveNow));
   const days = Array.from({ length: 6 }, (_, i) => {
     const dateStr = shiftVNDateString(todayStr, i);
     const d = new Date(`${dateStr}T12:00:00+07:00`);
@@ -66,9 +83,9 @@ export function BookingWizardStep3DateTime({
     return { dateStr, dayName, displayDate };
   });
 
-  const slotsMorning = ["09:00", "10:30"];
-  const slotsAfternoon = ["13:30", "15:00", "16:30"];
-  const slotsEvening = ["18:00", "19:00"];
+  const allSlotsPast = WIZARD_ALL_SLOTS.every((slot) =>
+    isPastVNDateTime(buildVNDateTime(selectedDate, slot), effectiveNow)
+  );
 
   const getSlotConflictReason = (slot: string): string | null => {
     if (!busySlots) return null;
@@ -93,18 +110,20 @@ export function BookingWizardStep3DateTime({
       <span className="text-[11px] font-medium text-[#775A19] w-12 shrink-0">{label}:</span>
       <div className="flex flex-wrap gap-2">
         {slots.map((slot) => {
-          const conflictReason = getSlotConflictReason(slot);
-          const isBusy = Boolean(conflictReason);
-          const isSelected = selectedTimeSlot === slot;
+          const isPast = isPastVNDateTime(buildVNDateTime(selectedDate, slot), effectiveNow);
+          const conflictReason = isPast ? "Khung giờ này đã trôi qua" : getSlotConflictReason(slot);
+          const isBusy = !isPast && Boolean(conflictReason);
+          const isDisabled = isPast || isBusy;
+          const isSelected = !isDisabled && selectedTimeSlot === slot;
           return (
             <button
               key={slot}
               type="button"
-              disabled={isBusy}
+              disabled={isDisabled}
               title={conflictReason || `Chọn khung giờ ${slot}`}
               onClick={() => onSelectTimeSlot(slot)}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
-                isBusy
+                isDisabled
                   ? "bg-stone-100 border border-stone-200 text-stone-400 line-through cursor-not-allowed"
                   : isSelected
                   ? "bg-[#FED488] text-[#032517] border border-[#C5A059] shadow-xs"
@@ -112,6 +131,7 @@ export function BookingWizardStep3DateTime({
               }`}
             >
               <span>{slot}</span>
+              {isPast && <span className="text-[9px] no-underline text-stone-400 font-semibold">Đã qua</span>}
               {isBusy && <span className="text-[9px] no-underline text-red-500 font-bold">Kín</span>}
             </button>
           );
@@ -265,10 +285,16 @@ export function BookingWizardStep3DateTime({
         </label>
 
         <div className="space-y-2">
-          {renderSlotGroup("Sáng", slotsMorning)}
-          {renderSlotGroup("Chiều", slotsAfternoon)}
-          {renderSlotGroup("Tối", slotsEvening)}
+          {renderSlotGroup("Sáng", WIZARD_SLOTS_MORNING)}
+          {renderSlotGroup("Chiều", WIZARD_SLOTS_AFTERNOON)}
+          {renderSlotGroup("Tối", WIZARD_SLOTS_EVENING)}
         </div>
+        {allSlotsPast && (
+          <div className="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>Tất cả khung giờ hôm nay đã trôi qua. Vui lòng chọn ngày tiếp theo ở phía trên.</span>
+          </div>
+        )}
       </div>
     </div>
   );

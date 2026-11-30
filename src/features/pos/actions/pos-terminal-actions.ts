@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
@@ -144,38 +145,40 @@ export async function checkoutAppointmentAction(params: {
       return { success: false, error: "Unauthorized access: Vui lòng đăng nhập thu ngân." };
     }
 
-    if (params.paymentMethod === "PACKAGE_REDEMPTION") {
-      const apt = await prisma.appointment.findUnique({
-        where: { id: params.appointmentId },
-        select: { id: true, customerId: true, serviceId: true, customerPackageId: true },
-      });
-      if (!apt) {
-        return { success: false, error: "Không tìm thấy ca trị liệu." };
-      }
-      if (!apt.customerPackageId) {
-        const matchingPkg = await prisma.customerPackage.findFirst({
-          where: {
-            customerId: apt.customerId,
-            serviceId: apt.serviceId,
-            status: "ACTIVE",
-            remainingSessions: { gt: 0 },
-          },
-          orderBy: { expiryDate: "asc" },
-        });
-        if (!matchingPkg) {
-          return {
-            success: false,
-            error: "Khách hàng chưa có thẻ liệu trình hợp lệ cho dịch vụ này để trừ buổi.",
-          };
-        }
-        await prisma.appointment.update({
-          where: { id: apt.id },
-          data: { customerPackageId: matchingPkg.id },
-        });
-      }
+    const apt = await prisma.appointment.findUnique({
+      where: { id: params.appointmentId },
+      include: {
+        service: { select: { singlePrice: true } },
+        customer: { select: { membershipTier: true } },
+      },
+    });
+    if (!apt) {
+      return { success: false, error: "Không tìm thấy ca trị liệu." };
     }
 
-    const result = await completeAppointmentTransaction(params);
+    if (session.role !== "SUPER_ADMIN" && session.branchId && apt.branchId !== session.branchId) {
+      return {
+        success: false,
+        error: "Bạn không có quyền thu ngân cho ca trị liệu ở chi nhánh khác.",
+      };
+    }
+
+    let safeDiscount = Math.max(0, params.discountAmount || 0);
+    if (params.paymentMethod !== "PACKAGE_REDEMPTION" && session.role === "RECEPTIONIST") {
+      const tierPct =
+        apt.customer.membershipTier === "ROYAL_VIP"
+          ? 0.15
+          : apt.customer.membershipTier === "GOLD"
+          ? 0.1
+          : 0.05;
+      const maxReceptionistDiscount = Math.round(apt.service.singlePrice * tierPct);
+      safeDiscount = Math.min(safeDiscount, maxReceptionistDiscount);
+    }
+
+    const result = await completeAppointmentTransaction({
+      ...params,
+      discountAmount: safeDiscount,
+    });
 
     safeRevalidatePath("/admin/pos");
     safeRevalidatePath("/admin/appointments");
@@ -224,12 +227,16 @@ export async function sellPackageAction(params: {
     const expiryDate = new Date();
     expiryDate.setFullYear(expiryDate.getFullYear() + 1); // 1-year validity
 
-    const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${customer.phone.slice(-4)}`;
-    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${pkgCode.slice(-4)}`;
+    const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+    const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${entropy}`;
+    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${entropy}`;
 
     const branchToUse = (session.role !== "SUPER_ADMIN" && session.branchId) ? session.branchId : params.branchId;
     const matchedBranch = await resolveBranch(branchToUse);
-    const resolvedBranchId = matchedBranch?.id || branchToUse;
+    if (!matchedBranch) {
+      return { success: false, error: "Chi nhánh không tồn tại." };
+    }
+    const resolvedBranchId = matchedBranch.id;
 
     const transactionResult = await prisma.$transaction(async (tx) => {
       // 1. Create CustomerPackage
@@ -291,8 +298,15 @@ export async function getFilteredInvoicesAction(filters: {
   date?: string;
 }) {
   try {
+    const session = await getCurrentSessionAction();
+    if (!session || !["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(session.role)) {
+      return { success: false, error: "Unauthorized access: Vui lòng đăng nhập quầy thu ngân." };
+    }
+
     const where: any = {};
-    if (filters.branchId && filters.branchId !== "ALL") {
+    if (session.role !== "SUPER_ADMIN" && session.branchId) {
+      where.branchId = session.branchId;
+    } else if (filters.branchId && filters.branchId !== "ALL") {
       const matched = await resolveBranch(filters.branchId);
       where.branchId = matched?.id || filters.branchId;
     }

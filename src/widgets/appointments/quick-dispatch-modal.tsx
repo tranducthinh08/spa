@@ -8,7 +8,16 @@ import {
   getBusySlotsForDateAction,
   lookupCustomerPackagesAction,
 } from "@/features/booking/actions/booking-actions";
-import { buildVNDateTime, formatTimeVN, formatVND, getVNDateString } from "@/shared/lib/utils";
+import {
+  buildVNDateTime,
+  formatTimeVN,
+  formatVND,
+  getVNDateString,
+  isPastVNDate,
+  isPastVNDateTime,
+  pickFirstFutureSlot,
+  shiftVNDateString,
+} from "@/shared/lib/utils";
 
 interface QuickDispatchModalProps {
   isOpen: boolean;
@@ -27,8 +36,10 @@ interface QuickDispatchModalProps {
 
 const TIME_OPTIONS = [
   "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
-  "13:00", "13:30", "14:00", "14:30", "15:00", "15:30",
-  "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00", "19:30",
+  "12:00", "12:30", "13:00", "13:30", "14:00", "14:30",
+  "15:00", "15:30", "16:00", "16:30", "17:00", "17:30",
+  "18:00", "18:30", "19:00", "19:30", "20:00", "20:30",
+  "21:00", "21:30",
 ];
 
 export function QuickDispatchModal({
@@ -58,10 +69,30 @@ export function QuickDispatchModal({
     return branches[0]?.id || "";
   };
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const initialSchedule = useMemo(() => {
+    const today = getVNDateString();
+    const baseDate =
+      defaultDate && !isPastVNDate(defaultDate) ? defaultDate : today;
+    if (
+      defaultTime &&
+      TIME_OPTIONS.includes(defaultTime) &&
+      !isPastVNDateTime(buildVNDateTime(baseDate, defaultTime))
+    ) {
+      return { date: baseDate, time: defaultTime };
+    }
+    const futureToday = pickFirstFutureSlot(baseDate, TIME_OPTIONS);
+    if (futureToday) {
+      return { date: baseDate, time: futureToday };
+    }
+    const nextDate = shiftVNDateString(baseDate, 1);
+    return { date: nextDate, time: TIME_OPTIONS[0] };
+  }, [defaultDate, defaultTime]);
+
   const [branchId, setBranchId] = useState(resolveDefaultBranchId);
   const [serviceId, setServiceId] = useState(allServices[0]?.id || "");
-  const [date, setDate] = useState(defaultDate || getVNDateString());
-  const [time, setTime] = useState(defaultTime || "14:00");
+  const [date, setDate] = useState(initialSchedule.date);
+  const [time, setTime] = useState(initialSchedule.time);
   const [therapistId, setTherapistId] = useState("");
   const [roomId, setRoomId] = useState(defaultRoomId || "");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -97,6 +128,13 @@ export function QuickDispatchModal({
   const effectiveRoomId = branchRooms.some((r) => r.id === roomId)
     ? roomId
     : branchRooms[0]?.id || "";
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || !date || (!effectiveTherapistId && !effectiveRoomId)) return;
@@ -143,10 +181,15 @@ export function QuickDispatchModal({
       return;
     }
 
+    const start = buildVNDateTime(date, time);
+    if (!time || isPastVNDateTime(start)) {
+      setError("Không thể xếp lịch cho khung giờ đã qua. Vui lòng chọn khung giờ từ hiện tại trở đi.");
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
 
-    const start = buildVNDateTime(date, time);
     const duration = selectedService?.durationMinutes || 90;
     const end = new Date(start.getTime() + duration * 60 * 1000);
 
@@ -186,6 +229,11 @@ export function QuickDispatchModal({
     onClose();
   };
 
+  const todayVN = getVNDateString(new Date(nowMs));
+  const hasFutureSlotOnDate = TIME_OPTIONS.some(
+    (t) => !isPastVNDateTime(buildVNDateTime(date, t), nowMs)
+  );
+  const isSelectedTimePast = !time || isPastVNDateTime(buildVNDateTime(date, time), nowMs);
   const durationMins = selectedService?.durationMinutes || 90;
   const matchingPackages = customerPackages.filter((p) => p.serviceId === serviceId);
 
@@ -253,8 +301,18 @@ export function QuickDispatchModal({
               <input
                 type="date"
                 required
+                min={todayVN}
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setDate(nextDate);
+                  if (
+                    nextDate &&
+                    (!time || isPastVNDateTime(buildVNDateTime(nextDate, time), nowMs))
+                  ) {
+                    setTime(pickFirstFutureSlot(nextDate, TIME_OPTIONS, nowMs));
+                  }
+                }}
                 className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
               />
             </div>
@@ -269,12 +327,24 @@ export function QuickDispatchModal({
                 onChange={(e) => setTime(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs font-semibold"
               >
-                {TIME_OPTIONS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
+                {!hasFutureSlotOnDate && (
+                  <option value="">Hôm nay đã hết khung giờ nhận lịch</option>
+                )}
+                {TIME_OPTIONS.map((t) => {
+                  const isPast = isPastVNDateTime(buildVNDateTime(date, t), nowMs);
+                  return (
+                    <option key={t} value={t} disabled={isPast}>
+                      {t}
+                      {isPast ? " (Đã qua)" : ""}
+                    </option>
+                  );
+                })}
               </select>
+              {!hasFutureSlotOnDate && (
+                <p className="text-[10px] text-amber-700 mt-1">
+                  Tất cả khung giờ ngày này đã qua. Vui lòng chọn ngày tiếp theo.
+                </p>
+              )}
             </div>
           </div>
 
@@ -434,7 +504,7 @@ export function QuickDispatchModal({
             <button
               type="submit"
               data-action="stay"
-              disabled={submitting}
+              disabled={submitting || isSelectedTimePast}
               className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl font-bold disabled:opacity-50 ${
                 canAccessPos
                   ? "border border-[#E5E2DD] bg-white hover:bg-[#FAF7F2] text-[#032517]"
@@ -448,7 +518,7 @@ export function QuickDispatchModal({
               <button
                 type="submit"
                 data-action="pos"
-                disabled={submitting}
+                disabled={submitting || isSelectedTimePast}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] font-bold shadow-md disabled:opacity-50"
               >
                 <Receipt className="w-3.5 h-3.5" />

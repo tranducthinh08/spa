@@ -296,7 +296,7 @@ export function ServicesClientView({
         <section className="bg-white rounded-3xl p-8 border border-[#E5E2DD] shadow-xs space-y-6">
           <div className="text-center max-w-2xl mx-auto space-y-1">
             <h2 className="font-serif font-bold text-2xl text-[#032517]">
-              Hệ Thống 7 Cơ Sở Plumeria Spa Toàn Quốc
+              Hệ Thống {branches.length || 7} Cơ Sở Plumeria Spa Toàn Quốc
             </h2>
             <p className="text-xs text-[#424843]">
               Không gian dưỡng sinh chuẩn mực phục vụ Thượng khách tại Hà Nội, Hải Phòng, Bắc Ninh và TP. Hồ Chí Minh

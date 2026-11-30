@@ -53,6 +53,43 @@ export function buildVNDateTime(dateStr: string, timeStr: string): Date {
 }
 
 /**
+ * Returns true if YYYY-MM-DD is strictly before today in Vietnam timezone (UTC+7).
+ */
+export function isPastVNDate(dateStr: string, now: Date | number = new Date()): boolean {
+  const nowDate = typeof now === "number" ? new Date(now) : now;
+  return dateStr < getVNDateString(nowDate);
+}
+
+/**
+ * Returns true if the target instant is at or before (now + minLeadMinutes).
+ */
+export function isPastVNDateTime(
+  dateTime: Date | string,
+  now: Date | number = new Date(),
+  minLeadMinutes: number = 0
+): boolean {
+  const targetMs = toDateObj(dateTime).getTime();
+  const nowMs = typeof now === "number" ? now : now.getTime();
+  if (Number.isNaN(targetMs)) return true;
+  return targetMs <= nowMs + minLeadMinutes * 60_000;
+}
+
+/**
+ * Returns the first HH:mm slot on dateStr that has not passed, or "" if none remain.
+ */
+export function pickFirstFutureSlot(
+  dateStr: string,
+  slots: string[],
+  now: Date | number = new Date(),
+  minLeadMinutes: number = 0
+): string {
+  return (
+    slots.find((slot) => !isPastVNDateTime(buildVNDateTime(dateStr, slot), now, minLeadMinutes)) ||
+    ""
+  );
+}
+
+/**
  * Returns minutes from midnight (0..1439) in Vietnam timezone (UTC+7).
  */
 export function getVNMinutesFromMidnight(date: Date | string): number {
@@ -75,6 +112,37 @@ export function shiftVNDateString(dateStr: string, deltaDays: number): string {
   const base = new Date(`${dateStr}T12:00:00+07:00`);
   base.setUTCDate(base.getUTCDate() + deltaDays);
   return getVNDateString(base);
+}
+
+/**
+ * Returns the Monday (YYYY-MM-DD) of the week containing dateStr in Vietnam time.
+ */
+export function getVNWeekStart(dateStr: string): string {
+  const base = new Date(`${dateStr}T12:00:00+07:00`);
+  const weekday = base.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const diffToMonday = weekday === 0 ? -6 : 1 - weekday;
+  return shiftVNDateString(dateStr, diffToMonday);
+}
+
+/**
+ * Returns the 7 days (Mon..Sun) for the week containing dateStr in Vietnam time.
+ */
+export function getVNWeekDays(dateStr: string): Array<{
+  dateStr: string;
+  dayShort: string;
+  dayMonth: string;
+}> {
+  const monday = getVNWeekStart(dateStr);
+  const shortLabels = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+  return shortLabels.map((dayShort, i) => {
+    const dStr = shiftVNDateString(monday, i);
+    const [, m, d] = dStr.split("-");
+    return {
+      dateStr: dStr,
+      dayShort,
+      dayMonth: `${d}/${m}`,
+    };
+  });
 }
 
 export function formatDateTimeVN(date: Date | string): string {

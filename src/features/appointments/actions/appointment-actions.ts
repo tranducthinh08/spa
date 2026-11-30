@@ -1,15 +1,50 @@
 "use server";
 
+import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 import { completeAppointmentTransaction } from "../model/complete-session";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
 import { checkBookingConflict } from "@/features/booking/model/conflict-engine";
+import {
+  getVNDateString,
+  getVNWeekStart,
+  isPastVNDateTime,
+  shiftVNDateString,
+} from "@/shared/lib/utils";
 
 const STAFF_ROLES = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"];
 const DISPATCH_ROLES = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"];
 const VALID_STATUSES = ["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "COMPLETED", "CANCELLED"];
+
+const APPOINTMENT_DISPATCH_INCLUDE = {
+  branch: { select: { id: true, code: true, name: true } },
+  customer: {
+    include: {
+      customerPackages: {
+        where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+        include: { service: true },
+      },
+    },
+  },
+  therapist: true,
+  roomBed: {
+    include: {
+      branch: { select: { id: true, code: true, name: true } },
+    },
+  },
+  service: {
+    include: {
+      consumables: { include: { product: true } },
+    },
+  },
+  customerPackage: {
+    include: { service: true },
+  },
+  invoice: true,
+  commission: true,
+};
 
 export async function getAppointmentsAction(filters?: {
   branchId?: string;
@@ -54,33 +89,7 @@ export async function getAppointmentsAction(filters?: {
 
     const appointments = await prisma.appointment.findMany({
       where: whereClause,
-      include: {
-        branch: { select: { id: true, code: true, name: true } },
-        customer: {
-          include: {
-            customerPackages: {
-              where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
-              include: { service: true },
-            },
-          },
-        },
-        therapist: true,
-        roomBed: {
-          include: {
-            branch: { select: { id: true, code: true, name: true } },
-          },
-        },
-        service: {
-          include: {
-            consumables: { include: { product: true } },
-          },
-        },
-        customerPackage: {
-          include: { service: true },
-        },
-        invoice: true,
-        commission: true,
-      },
+      include: APPOINTMENT_DISPATCH_INCLUDE,
       orderBy: { startTime: "asc" },
     });
 
@@ -91,9 +100,16 @@ export async function getAppointmentsAction(filters?: {
   }
 }
 
+export interface DaySummaryCount {
+  total: number;
+  active: number;
+  inProgress: number;
+}
+
 export async function getDispatchBoardDataAction(params?: {
   branchId?: string;
   date?: string;
+  viewMode?: "day" | "week";
 }) {
   try {
     const session = await getCurrentSessionAction();
@@ -109,54 +125,51 @@ export async function getDispatchBoardDataAction(params?: {
       resolvedBranchId = matched ? matched.id : params.branchId;
     }
 
+    const targetDate = params?.date || getVNDateString();
+    const viewMode = params?.viewMode === "week" ? "week" : "day";
+    const weekStart = getVNWeekStart(targetDate);
+    const weekEnd = shiftVNDateString(weekStart, 6);
+
+    const rangeStartStr = viewMode === "week" ? weekStart : targetDate;
+    const rangeEndStr = viewMode === "week" ? weekEnd : targetDate;
+
     const branchFilter = resolvedBranchId ? { branchId: resolvedBranchId } : {};
-    const dateFilter = params?.date
-      ? {
-          startTime: {
-            gte: new Date(`${params.date}T00:00:00+07:00`),
-            lte: new Date(`${params.date}T23:59:59.999+07:00`),
-          },
-        }
-      : {};
+    const dateFilter = {
+      startTime: {
+        gte: new Date(`${rangeStartStr}T00:00:00+07:00`),
+        lte: new Date(`${rangeEndStr}T23:59:59.999+07:00`),
+      },
+    };
+    const weekRangeFilter = {
+      startTime: {
+        gte: new Date(`${weekStart}T00:00:00+07:00`),
+        lte: new Date(`${weekEnd}T23:59:59.999+07:00`),
+      },
+    };
 
     const [
       appointments,
+      weekSummaryRows,
       rooms,
       therapists,
       inProgressApts,
       branches,
       categories,
+      nextScheduledApt,
+      prevScheduledApt,
     ] = await Promise.all([
       prisma.appointment.findMany({
         where: { ...branchFilter, ...dateFilter },
-        include: {
-          branch: { select: { id: true, code: true, name: true } },
-          customer: {
-            include: {
-              customerPackages: {
-                where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
-                include: { service: true },
-              },
-            },
-          },
-          therapist: true,
-          roomBed: {
-            include: {
-              branch: { select: { id: true, code: true, name: true } },
-            },
-          },
-          service: {
-            include: {
-              consumables: { include: { product: true } },
-            },
-          },
-          customerPackage: {
-            include: { service: true },
-          },
-          invoice: true,
-          commission: true,
-        },
+        include: APPOINTMENT_DISPATCH_INCLUDE,
         orderBy: { startTime: "asc" },
+      }),
+      prisma.appointment.findMany({
+        where: {
+          ...branchFilter,
+          ...weekRangeFilter,
+          status: { not: "CANCELLED" },
+        },
+        select: { startTime: true, status: true },
       }),
       prisma.roomBed.findMany({
         where: {
@@ -197,7 +210,55 @@ export async function getDispatchBoardDataAction(params?: {
         include: { services: true },
         orderBy: { sortOrder: "asc" },
       }),
+      prisma.appointment.findFirst({
+        where: {
+          ...branchFilter,
+          status: { not: "CANCELLED" },
+          startTime: { gt: new Date(`${targetDate}T23:59:59.999+07:00`) },
+        },
+        orderBy: { startTime: "asc" },
+        select: { startTime: true },
+      }),
+      prisma.appointment.findFirst({
+        where: {
+          ...branchFilter,
+          status: { not: "CANCELLED" },
+          startTime: { lt: new Date(`${targetDate}T00:00:00+07:00`) },
+        },
+        orderBy: { startTime: "desc" },
+        select: { startTime: true },
+      }),
     ]);
+
+    const dateCounts: Record<string, DaySummaryCount> = {};
+    for (let i = 0; i < 7; i++) {
+      dateCounts[shiftVNDateString(weekStart, i)] = {
+        total: 0,
+        active: 0,
+        inProgress: 0,
+      };
+    }
+    for (const row of weekSummaryRows) {
+      const dStr = getVNDateString(row.startTime);
+      const entry = dateCounts[dStr];
+      if (!entry) continue;
+      entry.total += 1;
+      if (["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS"].includes(row.status)) {
+        entry.active += 1;
+      }
+      if (row.status === "IN_PROGRESS") {
+        entry.inProgress += 1;
+      }
+    }
+
+    let nearestScheduledDate: string | null = null;
+    if ((dateCounts[targetDate]?.total || 0) === 0) {
+      if (nextScheduledApt) {
+        nearestScheduledDate = getVNDateString(nextScheduledApt.startTime);
+      } else if (prevScheduledApt) {
+        nearestScheduledDate = getVNDateString(prevScheduledApt.startTime);
+      }
+    }
 
     const activeInProgressRoomIds = Array.from(
       new Set(inProgressApts.map((a) => a.roomBedId))
@@ -213,6 +274,8 @@ export async function getDispatchBoardDataAction(params?: {
         activeInProgressCount: inProgressApts.length,
         branches,
         categories,
+        dateCounts,
+        nearestScheduledDate,
       },
     };
   } catch (error: any) {
@@ -426,6 +489,13 @@ export async function rescheduleOrReassignAppointmentAction(params: {
     const nextStart = params.startTime ? new Date(params.startTime) : currentApt.startTime;
     if (isNaN(nextStart.getTime())) {
       return { success: false, error: "Thời gian điều phối mới không hợp lệ." };
+    }
+    const isTimeChanged = Math.abs(nextStart.getTime() - currentApt.startTime.getTime()) >= 60_000;
+    if (isTimeChanged && isPastVNDateTime(nextStart)) {
+      return {
+        success: false,
+        error: "Không thể dời lịch hẹn sang khung giờ đã qua. Vui lòng chọn thời gian từ hiện tại trở đi.",
+      };
     }
     const nextEnd = new Date(nextStart.getTime() + durationMs);
     const nextRoomId = params.roomBedId || currentApt.roomBedId;
@@ -666,8 +736,9 @@ export async function registerPackageAndLinkAction(params: {
     const expiryDate = new Date();
     expiryDate.setFullYear(expiryDate.getFullYear() + 1);
 
-    const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${customer.phone.slice(-4)}`;
-    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${pkgCode.slice(-4)}`;
+    const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+    const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${entropy}`;
+    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${entropy}`;
 
     const matchedBranch = await resolveBranch(params.branchId);
     const resolvedBranchId = matchedBranch?.id || params.branchId;

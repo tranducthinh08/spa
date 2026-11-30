@@ -6,17 +6,30 @@ import { AppointmentsClientView } from "./appointments-client-view";
 
 export const dynamic = "force-dynamic";
 
-export default async function AppointmentsPage() {
+export default async function AppointmentsPage(props: {
+  searchParams?: Promise<{
+    date?: string;
+    view?: string;
+    appointmentId?: string;
+  }>;
+}) {
+  const searchParams = props.searchParams ? await props.searchParams : {};
   const session = await getCurrentSessionAction();
   const branchFilter =
     session && session.role !== "SUPER_ADMIN" && session.branchId
       ? session.branchId
       : "ALL";
-  const initialDate = getVNDateString();
+
+  const rawDate = searchParams.date;
+  const initialDate =
+    rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getVNDateString();
+  const initialViewMode: "day" | "week" =
+    searchParams.view === "week" ? "week" : "day";
 
   const dispatchRes = await getDispatchBoardDataAction({
     branchId: branchFilter,
     date: initialDate,
+    viewMode: initialViewMode,
   });
 
   const data = dispatchRes.success && dispatchRes.data
@@ -29,11 +42,15 @@ export default async function AppointmentsPage() {
         activeInProgressCount: 0,
         branches: [],
         categories: [],
+        dateCounts: {},
+        nearestScheduledDate: null,
       };
 
   return (
     <AppointmentsClientView
       initialDate={initialDate}
+      initialViewMode={initialViewMode}
+      initialAppointmentId={searchParams.appointmentId}
       initialBranch={
         session && session.role !== "SUPER_ADMIN"
           ? session.branchCode || session.branchId || "LANG_HA"
@@ -45,6 +62,8 @@ export default async function AppointmentsPage() {
       initialActiveInProgressRoomIds={data.activeInProgressRoomIds}
       initialBranches={data.branches}
       initialCategories={data.categories}
+      initialDateCounts={data.dateCounts}
+      initialNearestScheduledDate={data.nearestScheduledDate}
     />
   );
 }

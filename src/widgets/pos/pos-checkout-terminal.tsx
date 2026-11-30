@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState } from "react";
 import {
   CreditCard,
   Wallet,
@@ -35,54 +35,41 @@ export function PosCheckoutTerminal({
   onCheckoutSuccess,
   onRefresh,
 }: PosCheckoutTerminalProps) {
-  const initialSelected =
+  const [selectedAptId, setSelectedAptId] = useState<string>(
+    () =>
+      (initialAppointmentId &&
+        appointments.find((a) => a.id === initialAppointmentId)?.id) ||
+      appointments[0]?.id ||
+      ""
+  );
+  const [search, setSearch] = useState("");
+  const [paymentMethodOverride, setPaymentMethodOverride] = useState<
+    Record<string, "CASH" | "BANK_TRANSFER" | "CARD" | "PACKAGE_REDEMPTION">
+  >({});
+  const [cashReceived, setCashReceived] = useState<number>(0);
+  const [customDiscount, setCustomDiscount] = useState<number>(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback] = useState("Dịch vụ xuất sắc, thượng khách rất hài lòng.");
+  const [rating] = useState(5);
+
+  const selectedApt =
+    appointments.find((a) => a.id === selectedAptId) ||
     (initialAppointmentId &&
       appointments.find((a) => a.id === initialAppointmentId)) ||
     appointments[0] ||
     null;
 
-  const [selectedAptId, setSelectedAptId] = useState<string>(initialSelected?.id || "");
-  const [search, setSearch] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<
-    "CASH" | "BANK_TRANSFER" | "CARD" | "PACKAGE_REDEMPTION"
-  >(initialSelected ? getDefaultPaymentMethod(initialSelected) : "BANK_TRANSFER");
-  const [cashReceived, setCashReceived] = useState<number>(0);
-  const [customDiscount, setCustomDiscount] = useState<number>(0);
-  const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState("Dịch vụ xuất sắc, thượng khách rất hài lòng.");
-  const [rating, setRating] = useState(5);
-  const appliedInitialIdRef = useRef<string | undefined>(
-    initialSelected?.id === initialAppointmentId ? initialAppointmentId : undefined
-  );
+  const activeAptId = selectedApt?.id || "";
+  const paymentMethod = selectedApt
+    ? paymentMethodOverride[activeAptId] || getDefaultPaymentMethod(selectedApt)
+    : "BANK_TRANSFER";
 
-  useEffect(() => {
-    if (
-      initialAppointmentId &&
-      appliedInitialIdRef.current !== initialAppointmentId
-    ) {
-      const target = appointments.find((a) => a.id === initialAppointmentId);
-      if (target) {
-        appliedInitialIdRef.current = initialAppointmentId;
-        setSelectedAptId(target.id);
-        setPaymentMethod(getDefaultPaymentMethod(target));
-        return;
-      }
-    }
-
-    if (selectedAptId && !appointments.some((a) => a.id === selectedAptId)) {
-      const fallback = appointments[0] || null;
-      setSelectedAptId(fallback?.id || "");
-      if (fallback) {
-        setPaymentMethod(getDefaultPaymentMethod(fallback));
-      }
-    } else if (!selectedAptId && appointments.length > 0) {
-      const first = appointments[0];
-      setSelectedAptId(first.id);
-      setPaymentMethod(getDefaultPaymentMethod(first));
-    }
-  }, [appointments, initialAppointmentId, selectedAptId]);
-
-  const selectedApt = appointments.find((a) => a.id === selectedAptId);
+  const setPaymentMethodForCurrent = (
+    method: "CASH" | "BANK_TRANSFER" | "CARD" | "PACKAGE_REDEMPTION"
+  ) => {
+    if (!activeAptId) return;
+    setPaymentMethodOverride((prev) => ({ ...prev, [activeAptId]: method }));
+  };
 
   // VIP Discount computation
   const getTierDiscountPercent = (tier?: string) => {
@@ -108,7 +95,8 @@ export function PosCheckoutTerminal({
 
   const handleSelectApt = (apt: any) => {
     setSelectedAptId(apt.id);
-    setPaymentMethod(getDefaultPaymentMethod(apt));
+    setCashReceived(0);
+    setCustomDiscount(0);
   };
 
   const handleCheckout = async () => {
@@ -123,6 +111,8 @@ export function PosCheckoutTerminal({
     });
 
     if (res.success && res.data) {
+      setCashReceived(0);
+      setCustomDiscount(0);
       onCheckoutSuccess(res.data.invoice);
       onRefresh();
     } else {
@@ -133,11 +123,12 @@ export function PosCheckoutTerminal({
 
   const filteredApts = appointments.filter((a) => {
     if (!search) return true;
+    const q = search.toLowerCase();
     return (
-      a.customer.name.toLowerCase().includes(search.toLowerCase()) ||
-      a.customer.phone.includes(search) ||
-      a.service.name.toLowerCase().includes(search.toLowerCase()) ||
-      a.bookingCode.toLowerCase().includes(search.toLowerCase())
+      a.customer?.name?.toLowerCase().includes(q) ||
+      a.customer?.phone?.includes(search) ||
+      a.service?.name?.toLowerCase().includes(q) ||
+      a.bookingCode?.toLowerCase().includes(q)
     );
   });
 
@@ -262,7 +253,7 @@ export function PosCheckoutTerminal({
                   <span className="text-[11px] font-semibold">Khách có Thẻ Liệu Trình hoạt động</span>
                 </div>
                 <button
-                  onClick={() => setPaymentMethod("PACKAGE_REDEMPTION")}
+                  onClick={() => setPaymentMethodForCurrent("PACKAGE_REDEMPTION")}
                   className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition ${
                     paymentMethod === "PACKAGE_REDEMPTION"
                       ? "bg-purple-800 text-white shadow-xs"
@@ -297,7 +288,7 @@ export function PosCheckoutTerminal({
                           ? "Khách chưa có thẻ liệu trình hợp lệ cho dịch vụ này"
                           : undefined
                       }
-                      onClick={() => setPaymentMethod(m.id as any)}
+                      onClick={() => setPaymentMethodForCurrent(m.id as any)}
                       className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition disabled:opacity-40 disabled:cursor-not-allowed ${
                         isChecked
                           ? "bg-[#1B3B2B] text-[#FED488] border-[#1B3B2B] shadow-xs font-bold"

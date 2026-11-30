@@ -1,9 +1,13 @@
 "use client";
 
 import React from "react";
-import { Sparkles, MapPin, ShieldCheck, Stethoscope, Crown, Check, HeartHandshake } from "lucide-react";
+import { Sparkles, MapPin, ShieldCheck, Stethoscope, Crown } from "lucide-react";
 
-export function EditorialLuxuryShowcase() {
+export function EditorialLuxuryShowcase({
+  branchCount = 9,
+}: {
+  branchCount?: number;
+} = {}) {
   return (
     <div className="flex flex-col gap-6 lg:sticky lg:top-20">
       {/* Header & Storytelling */}
@@ -29,7 +33,7 @@ export function EditorialLuxuryShowcase() {
       <div className="flex flex-wrap gap-2 text-xs">
         <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#E5E2DD] shadow-2xs text-[#1C1C19]">
           <MapPin className="w-3.5 h-3.5 text-[#775A19]" />
-          <span>4 Chi nhánh (Hà Nội, Hải Phòng)</span>
+          <span>{branchCount} Chi nhánh toàn quốc</span>
         </div>
         <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#E5E2DD] shadow-2xs text-[#1C1C19]">
           <Sparkles className="w-3.5 h-3.5 text-purple-700" />
@@ -102,7 +106,7 @@ export function EditorialLuxuryShowcase() {
         </div>
         <div>
           <p className="text-xs italic text-[#424843] leading-relaxed">
-            "Chữa bệnh khi chưa phát tác, dưỡng thân khi tâm chưa mỏi — Tinh hoa Ngự y triều đình phụng sự đời sống hiện đại."
+            &ldquo;Chữa bệnh khi chưa phát tác, dưỡng thân khi tâm chưa mỏi — Tinh hoa Ngự y triều đình phụng sự đời sống hiện đại.&rdquo;
           </p>
           <div className="text-[10px] font-semibold text-[#775A19] uppercase tracking-wider mt-1">
             — Lời răn Ngự Y Viện Triều Nguyễn

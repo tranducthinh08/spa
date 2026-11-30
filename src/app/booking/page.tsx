@@ -20,19 +20,22 @@ export default async function BookingPage(props: {
   }>;
 }) {
   const searchParams = props.searchParams ? await props.searchParams : {};
-  const hasExplicitTarget = Boolean(searchParams.customerPhone || searchParams.packageId);
-  const lookupPhone =
-    searchParams.customerPhone || (!searchParams.packageId ? "0988776655" : undefined);
+  const session = await getCurrentSessionAction();
+  const isStaff = Boolean(
+    session && ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"].includes(session.role)
+  );
+  const lookupPhone = isStaff ? searchParams.customerPhone : undefined;
 
-  const [wizardDataRes, customerRes, session] = await Promise.all([
+  const [wizardDataRes, customerRes] = await Promise.all([
     getBookingWizardDataAction("ALL", lookupPhone, {
       respectSessionBranch: false,
     }),
-    getBookingInitialCustomerAction({
-      customerPhone: lookupPhone,
-      packageId: searchParams.packageId,
-    }),
-    getCurrentSessionAction(),
+    isStaff
+      ? getBookingInitialCustomerAction({
+          customerPhone: lookupPhone,
+          packageId: searchParams.packageId,
+        })
+      : Promise.resolve({ success: true, data: null }),
   ]);
 
   const data = wizardDataRes.data || {
@@ -45,16 +48,9 @@ export default async function BookingPage(props: {
 
   const resolvedCustomer = customerRes.success ? customerRes.data : null;
   const initialPackages = resolvedCustomer?.customerPackages || data.customerPackages || [];
-  const customerPhone =
-    resolvedCustomer?.phone || searchParams.customerPhone || "0988776655";
-  const initialCustomerName =
-    resolvedCustomer?.name ||
-    (hasExplicitTarget ? "" : "Bà Nguyễn Thị Minh Khai");
-  const initialHealthNotes =
-    resolvedCustomer?.healthNotes ||
-    (hasExplicitTarget
-      ? ""
-      : "Huyết áp cao 135/85 mmHg, nhức mỏi cơ cổ sau khi họp dài.");
+  const customerPhone = resolvedCustomer?.phone || "";
+  const initialCustomerName = resolvedCustomer?.name || "";
+  const initialHealthNotes = resolvedCustomer?.healthNotes || "";
 
   const canAccessPos = Boolean(
     session && ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(session.role)
@@ -120,7 +116,7 @@ export default async function BookingPage(props: {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               {/* Left Column: 40% (5 cols) Editorial Luxury Showcase */}
               <div className="lg:col-span-5">
-                <EditorialLuxuryShowcase />
+                <EditorialLuxuryShowcase branchCount={data.branches.length} />
               </div>
 
               {/* Right Column: 60% (7 cols) 4-Step Interactive Booking Wizard */}

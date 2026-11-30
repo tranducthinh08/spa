@@ -1,10 +1,19 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { X, CheckCircle2, Sparkles, Receipt, ArrowRight } from "lucide-react";
 import { createBookingAction } from "@/features/booking/actions/booking-actions";
-import { buildVNDateTime, formatVND, getVNDateString } from "@/shared/lib/utils";
+import {
+  buildVNDateTime,
+  formatVND,
+  getVNDateString,
+  isPastVNDateTime,
+  pickFirstFutureSlot,
+  shiftVNDateString,
+} from "@/shared/lib/utils";
+
+const MODAL_TIME_OPTIONS = ["09:00", "10:30", "13:30", "14:00", "15:00", "16:30", "18:00", "19:00"];
 
 interface BookingModalProps {
   isOpen: boolean;
@@ -27,12 +36,22 @@ export function PlumeriaBookingModal({
   rooms,
   canAccessPos = false,
 }: BookingModalProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const initialSchedule = useMemo(() => {
+    const today = getVNDateString();
+    const firstFutureToday = pickFirstFutureSlot(today, MODAL_TIME_OPTIONS);
+    if (firstFutureToday) {
+      return { date: today, time: firstFutureToday };
+    }
+    return { date: shiftVNDateString(today, 1), time: MODAL_TIME_OPTIONS[0] };
+  }, []);
+
   const [selectedBranchId, setSelectedBranchId] = useState(branches[0]?.id || "");
   const [selectedServiceId, setSelectedServiceId] = useState(
     preSelectedService?.id || services[0]?.id || ""
   );
-  const [selectedDate, setSelectedDate] = useState(() => getVNDateString());
-  const [selectedTime, setSelectedTime] = useState("14:00");
+  const [selectedDate, setSelectedDate] = useState(initialSchedule.date);
+  const [selectedTime, setSelectedTime] = useState(initialSchedule.time);
   const [selectedTherapistId, setSelectedTherapistId] = useState("");
   const [selectedRoomId, setSelectedRoomId] = useState("");
   const [customerName, setCustomerName] = useState("");
@@ -64,6 +83,20 @@ export function PlumeriaBookingModal({
     ? selectedRoomId
     : branchRooms[0]?.id || "";
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [isOpen]);
+
+  const todayVN = getVNDateString(new Date(nowMs));
+  const hasFutureSlotOnDate = MODAL_TIME_OPTIONS.some(
+    (t) => !isPastVNDateTime(buildVNDateTime(selectedDate, t), nowMs)
+  );
+  const isSelectedTimePast =
+    !selectedTime || isPastVNDateTime(buildVNDateTime(selectedDate, selectedTime), nowMs);
+
   if (!isOpen) return null;
 
   const handleBookingSubmit = async (e: React.FormEvent) => {
@@ -72,10 +105,14 @@ export function PlumeriaBookingModal({
       setError("Cơ sở đã chọn chưa có KTV hoặc phòng/Cabin phù hợp.");
       return;
     }
+    const start = buildVNDateTime(selectedDate, selectedTime);
+    if (!selectedTime || isPastVNDateTime(start)) {
+      setError("Không thể đặt lịch cho khung giờ đã qua. Vui lòng chọn khung giờ từ hiện tại trở đi.");
+      return;
+    }
     setLoading(true);
     setError(null);
 
-    const start = buildVNDateTime(selectedDate, selectedTime);
     const duration = currentService?.durationMinutes || 90;
     const end = new Date(start.getTime() + duration * 60 * 1000);
 
@@ -201,8 +238,19 @@ export function PlumeriaBookingModal({
                   <input
                     type="date"
                     required
+                    min={todayVN}
                     value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setSelectedDate(nextDate);
+                      if (
+                        nextDate &&
+                        (!selectedTime ||
+                          isPastVNDateTime(buildVNDateTime(nextDate, selectedTime), nowMs))
+                      ) {
+                        setSelectedTime(pickFirstFutureSlot(nextDate, MODAL_TIME_OPTIONS, nowMs));
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
                   />
                 </div>
@@ -213,12 +261,26 @@ export function PlumeriaBookingModal({
                     onChange={(e) => setSelectedTime(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-[#E5E2DD] bg-white text-xs"
                   >
-                    {["09:00", "10:30", "13:30", "14:00", "15:00", "16:30", "18:00"].map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
+                    {!hasFutureSlotOnDate && (
+                      <option value="">Hôm nay đã hết khung giờ nhận lịch</option>
+                    )}
+                    {MODAL_TIME_OPTIONS.map((t) => {
+                      const isPast = isPastVNDateTime(buildVNDateTime(selectedDate, t), nowMs);
+                      return (
+                        <option key={t} value={t} disabled={isPast}>
+                          {t}
+                          {isPast ? " (Đã qua)" : ""}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>
+              {!hasFutureSlotOnDate && (
+                <p className="text-[11px] text-amber-700">
+                  Tất cả khung giờ ngày này đã qua. Vui lòng chọn ngày tiếp theo.
+                </p>
+              )}
 
               {/* Therapist & Cabin */}
               <div className="grid grid-cols-2 gap-3">
@@ -303,7 +365,7 @@ export function PlumeriaBookingModal({
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || isSelectedTimePast}
                 className="w-full py-3 rounded-xl bg-[#1B3B2B] hover:bg-[#032517] text-[#FED488] font-bold text-xs transition shadow-md flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
               >
                 <Sparkles className="w-4 h-4 text-[#FED488]" />

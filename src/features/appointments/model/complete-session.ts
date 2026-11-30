@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 
 export interface CompleteSessionParams {
@@ -75,14 +76,48 @@ export async function completeAppointmentTransaction(
 
   // 2. Perform ACID Transaction
   return await prisma.$transaction(async (tx) => {
-    // a. Update Appointment Status
+    // Re-verify status atomically inside transaction lock
+    const freshApt = await tx.appointment.findUnique({
+      where: { id: appointmentId },
+      include: { customerPackage: true },
+    });
+    if (!freshApt || freshApt.status === "COMPLETED" || freshApt.status === "CANCELLED") {
+      throw new Error("Ca trị liệu đã được hoàn tất hoặc đã hủy trước đó.");
+    }
+
+    let resolvedPackageId = freshApt.customerPackageId;
+    let resolvedPackage = freshApt.customerPackage;
+
+    if (!resolvedPackageId && paymentMethod === "PACKAGE_REDEMPTION") {
+      const matchingPkg = await tx.customerPackage.findFirst({
+        where: {
+          customerId: freshApt.customerId,
+          serviceId: freshApt.serviceId,
+          status: "ACTIVE",
+          remainingSessions: { gt: 0 },
+        },
+        orderBy: { expiryDate: "asc" },
+      });
+      if (!matchingPkg) {
+        throw new Error(
+          "Khách hàng chưa có thẻ liệu trình hợp lệ cho dịch vụ này để trừ buổi."
+        );
+      }
+      resolvedPackageId = matchingPkg.id;
+      resolvedPackage = matchingPkg;
+    }
+
+    // a. Update Appointment Status (and link matching package atomically if applicable)
     const updatedApt = await tx.appointment.update({
       where: { id: appointmentId },
       data: {
         status: "COMPLETED",
-        postSessionFeedback: postSessionFeedback || apt.postSessionFeedback,
-        rating: rating || apt.rating || 5,
-        healthNotes: healthNotesUpdate ? `${apt.healthNotes || ""}\n${healthNotesUpdate}`.trim() : apt.healthNotes,
+        customerPackageId: resolvedPackageId,
+        postSessionFeedback: postSessionFeedback || freshApt.postSessionFeedback,
+        rating: rating || freshApt.rating || 5,
+        healthNotes: healthNotesUpdate
+          ? `${freshApt.healthNotes || ""}\n${healthNotesUpdate}`.trim()
+          : freshApt.healthNotes,
       },
     });
 
@@ -105,17 +140,19 @@ export async function completeAppointmentTransaction(
 
     // c. Deduct Customer Package (if applicable)
     let packageDeductionResult;
-    if (apt.customerPackageId && apt.customerPackage) {
-      if (apt.customerPackage.status !== "ACTIVE" || apt.customerPackage.remainingSessions <= 0) {
-        throw new Error("Thẻ liệu trình liên kết đã hết buổi hoặc không còn hiệu lực. Vui lòng hủy liên kết thẻ trước khi hoàn tất.");
+    if (resolvedPackageId && resolvedPackage) {
+      if (resolvedPackage.status !== "ACTIVE" || resolvedPackage.remainingSessions <= 0) {
+        throw new Error(
+          "Thẻ liệu trình liên kết đã hết buổi hoặc không còn hiệu lực. Vui lòng hủy liên kết thẻ trước khi hoàn tất."
+        );
       }
 
-      const newUsed = apt.customerPackage.usedSessions + 1;
-      const newRemaining = Math.max(0, apt.customerPackage.remainingSessions - 1);
+      const newUsed = resolvedPackage.usedSessions + 1;
+      const newRemaining = Math.max(0, resolvedPackage.remainingSessions - 1);
       const isExhausted = newRemaining === 0;
 
       await tx.customerPackage.update({
-        where: { id: apt.customerPackageId },
+        where: { id: resolvedPackageId },
         data: {
           usedSessions: newUsed,
           remainingSessions: newRemaining,
@@ -124,7 +161,7 @@ export async function completeAppointmentTransaction(
       });
 
       packageDeductionResult = {
-        packageId: apt.customerPackageId,
+        packageId: resolvedPackageId,
         usedSessions: newUsed,
         remainingSessions: newRemaining,
         isExhausted,
@@ -197,15 +234,16 @@ export async function completeAppointmentTransaction(
     });
 
     // f. Generate POS Invoice
-    const isPackageRedeem = Boolean(apt.customerPackageId);
+    const isPackageRedeem = Boolean(resolvedPackageId);
     const chosenMethod = isPackageRedeem
       ? "PACKAGE_REDEMPTION"
       : paymentMethod || "CASH";
     const appliedDiscount = isPackageRedeem
       ? serviceAmount
-      : Math.min(serviceAmount, params.discountAmount || 0);
+      : Math.min(serviceAmount, Math.max(0, params.discountAmount || 0));
     const finalAmount = Math.max(0, serviceAmount - appliedDiscount);
-    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${apt.bookingCode.slice(-4)}`;
+    const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${entropy}`;
 
     const createdInvoice = await tx.invoice.upsert({
       where: { appointmentId: apt.id },

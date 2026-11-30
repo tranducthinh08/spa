@@ -1,8 +1,10 @@
 "use server";
 
+import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
+import { resolveBranch } from "@/shared/lib/resolve-branch";
 
 export async function getCustomersAction(filters?: {
   search?: string;
@@ -142,9 +144,22 @@ export async function buyNewCustomerPackageAction(data: {
     });
 
     if (!service) throw new Error("Dịch vụ không tồn tại");
+    if (!Number.isFinite(data.totalSessions) || data.totalSessions < 1) {
+      throw new Error("Số buổi của gói liệu trình phải lớn hơn 0.");
+    }
+
+    const branchParam =
+      session.role !== "SUPER_ADMIN" && session.branchId
+        ? session.branchId
+        : data.branchId;
+    const matchedBranch = await resolveBranch(branchParam);
+    if (!matchedBranch) {
+      throw new Error("Chi nhánh không tồn tại.");
+    }
 
     const packagePrice = service.packagePrice || service.singlePrice * data.totalSessions * 0.85;
-    const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${data.totalSessions}`;
+    const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+    const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${entropy}`;
 
     const createdPackage = await prisma.$transaction(async (tx) => {
       // 1. Create Package
@@ -162,11 +177,11 @@ export async function buyNewCustomerPackageAction(data: {
       });
 
       // 2. Create Invoice
-      const invoiceNumber = `INV-PKG-${Date.now().toString().slice(-6)}`;
+      const invoiceNumber = `INV-PKG-${Date.now().toString().slice(-6)}-${entropy}`;
       await tx.invoice.create({
         data: {
           invoiceNumber,
-          branchId: data.branchId,
+          branchId: matchedBranch.id,
           customerId: data.customerId,
           totalAmount: packagePrice,
           discountAmount: 0,
@@ -218,6 +233,34 @@ export async function deleteCustomerAction(customerId: string) {
         success: false,
         error: "Không tìm thấy hồ sơ khách hàng hợp lệ để xoá.",
       };
+    }
+
+    if (session.role !== "SUPER_ADMIN" && session.branchId) {
+      const [otherBranchApts, otherBranchInvs, paidInvs] = await Promise.all([
+        prisma.appointment.count({
+          where: { customerId, branchId: { not: session.branchId } },
+        }),
+        prisma.invoice.count({
+          where: { customerId, branchId: { not: session.branchId } },
+        }),
+        prisma.invoice.count({
+          where: { customerId, status: "PAID" },
+        }),
+      ]);
+
+      if (otherBranchApts > 0 || otherBranchInvs > 0) {
+        return {
+          success: false,
+          error: "Thượng khách này có lịch sử phát sinh tại chi nhánh khác. Chỉ Hội Đồng Quản Trị mới có quyền xoá.",
+        };
+      }
+
+      if (session.role === "RECEPTIONIST" && paidInvs > 0) {
+        return {
+          success: false,
+          error: "Khách hàng đã có hóa đơn thanh toán. Chỉ Quản lý Chi nhánh hoặc Hội Đồng Quản Trị mới có quyền xoá.",
+        };
+      }
     }
 
     await prisma.$transaction(async (tx) => {
