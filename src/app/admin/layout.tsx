@@ -2,7 +2,7 @@ import React, { Suspense } from "react";
 import { RoleProvider } from "@/shared/components/role-switcher-bar";
 import { AdminShell } from "@/widgets/admin-layout/admin-shell";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
-import { getBranchesAction } from "@/features/branches/actions/branch-actions";
+import { getBranchOptionsAction } from "@/features/branches/actions/branch-actions";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,7 @@ export default async function AdminLayout({
 }) {
   const [session, branchesRes] = await Promise.all([
     getCurrentSessionAction(),
-    getBranchesAction(),
+    getBranchOptionsAction(),
   ]);
 
   const initialBranches = branchesRes.success && branchesRes.data

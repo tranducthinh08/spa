@@ -73,21 +73,7 @@ async function deductServiceConsumables(
 ) {
   const inventoryDeductions = [];
   for (const consumable of consumables) {
-    const currentInv = await tx.branchInventory.findUnique({
-      where: {
-        branchId_productId: {
-          branchId,
-          productId: consumable.productId,
-        },
-      },
-    });
-
-    const currentQty = currentInv ? currentInv.quantity : 0;
-    const newQty = currentQty - consumable.quantity;
-    const reorderLvl = currentInv ? currentInv.reorderLevel : 10;
-    const isLowStock = newQty <= reorderLvl;
-
-    await tx.branchInventory.upsert({
+    const updatedInv = await tx.branchInventory.upsert({
       where: {
         branchId_productId: {
           branchId,
@@ -97,13 +83,16 @@ async function deductServiceConsumables(
       create: {
         branchId,
         productId: consumable.productId,
-        quantity: newQty,
-        reorderLevel: reorderLvl,
+        quantity: -consumable.quantity,
+        reorderLevel: 10,
       },
       update: {
-        quantity: newQty,
+        quantity: { decrement: consumable.quantity },
       },
     });
+
+    const newQty = updatedInv.quantity;
+    const isLowStock = newQty <= updatedInv.reorderLevel;
 
     inventoryDeductions.push({
       productName: consumable.product.name,
@@ -204,6 +193,7 @@ export async function completeAppointmentTransaction(
           serviceId: freshApt.serviceId,
           status: "ACTIVE",
           remainingSessions: { gt: 0 },
+          expiryDate: { gt: new Date() },
         },
         orderBy: { expiryDate: "asc" },
       });
@@ -380,32 +370,44 @@ export async function completeAppointmentTransaction(
       };
     }
 
-    // c (continued). Deduct Customer Package for ACTIVE packages (existing path)
+    // c (continued). Deduct Customer Package for ACTIVE packages atomically
     let packageDeductionResult;
     if (resolvedPackageId && resolvedPackage) {
-      if (resolvedPackage.status !== "ACTIVE" || resolvedPackage.remainingSessions <= 0) {
+      const deductUpdate = await tx.customerPackage.updateMany({
+        where: {
+          id: resolvedPackageId,
+          status: "ACTIVE",
+          remainingSessions: { gt: 0 },
+          expiryDate: { gt: new Date() },
+        },
+        data: {
+          usedSessions: { increment: 1 },
+          remainingSessions: { decrement: 1 },
+        },
+      });
+
+      if (deductUpdate.count === 0) {
         throw new Error(
           "Thẻ liệu trình liên kết đã hết buổi hoặc không còn hiệu lực. Vui lòng hủy liên kết thẻ trước khi hoàn tất."
         );
       }
 
-      const newUsed = resolvedPackage.usedSessions + 1;
-      const newRemaining = Math.max(0, resolvedPackage.remainingSessions - 1);
-      const isExhausted = newRemaining === 0;
-
-      await tx.customerPackage.update({
+      const updatedPkg = await tx.customerPackage.findUniqueOrThrow({
         where: { id: resolvedPackageId },
-        data: {
-          usedSessions: newUsed,
-          remainingSessions: newRemaining,
-          status: isExhausted ? "EXHAUSTED" : "ACTIVE",
-        },
       });
+      const isExhausted = updatedPkg.remainingSessions <= 0;
+
+      if (isExhausted && updatedPkg.status !== "EXHAUSTED") {
+        await tx.customerPackage.update({
+          where: { id: resolvedPackageId },
+          data: { status: "EXHAUSTED", remainingSessions: 0 },
+        });
+      }
 
       packageDeductionResult = {
         packageId: resolvedPackageId,
-        usedSessions: newUsed,
-        remainingSessions: newRemaining,
+        usedSessions: updatedPkg.usedSessions,
+        remainingSessions: Math.max(0, updatedPkg.remainingSessions),
         isExhausted,
       };
     }

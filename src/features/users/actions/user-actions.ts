@@ -2,8 +2,14 @@
 
 import { prisma } from "@/shared/lib/prisma";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
+import { hashPassword } from "@/features/auth/lib/password-hash";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
+
+function sanitizeUser<T extends { password?: string }>(user: T): Omit<T, "password"> {
+  const { password: _removed, ...rest } = user;
+  return rest;
+}
 
 export interface StaffUserInput {
   name: string;
@@ -67,7 +73,7 @@ export async function getStaffUsersAction(selectedBranch: string = "ALL") {
     return {
       success: true,
       data: {
-        staff: staffList,
+        staff: staffList.map(sanitizeUser),
         branches,
         currentUserRole: session.role,
         currentUserId: session.userId,
@@ -125,7 +131,7 @@ export async function createStaffUserAction(input: StaffUserInput) {
         name: input.name.trim(),
         email: input.email.trim().toLowerCase(),
         phone: input.phone.trim(),
-        password: input.password?.trim() || "admin",
+        password: hashPassword(input.password?.trim() || "admin"),
         role: input.role,
         branchId: input.branchId || null,
         specialty: input.specialty?.trim() || null,
@@ -141,7 +147,7 @@ export async function createStaffUserAction(input: StaffUserInput) {
 
     return {
       success: true,
-      data: newUser,
+      data: sanitizeUser(newUser),
       message: `Đã tạo thành công tài khoản: ${newUser.name} (${newUser.role})`,
     };
   } catch (error: any) {
@@ -197,7 +203,7 @@ export async function updateStaffUserAction(id: string, input: Partial<StaffUser
         ...(input.name && { name: input.name.trim() }),
         ...(input.email && { email: input.email.trim().toLowerCase() }),
         ...(input.phone && { phone: input.phone.trim() }),
-        ...(input.password && { password: input.password.trim() }),
+        ...(input.password && { password: hashPassword(input.password.trim()) }),
         ...(input.role && { role: input.role }),
         ...(input.branchId !== undefined && { branchId: input.branchId }),
         ...(input.specialty !== undefined && { specialty: input.specialty?.trim() || null }),
@@ -212,7 +218,7 @@ export async function updateStaffUserAction(id: string, input: Partial<StaffUser
 
     return {
       success: true,
-      data: updated,
+      data: sanitizeUser(updated),
       message: `Đã cập nhật quyền hạn và hồ sơ nhân sự: ${updated.name}`,
     };
   } catch (error: any) {
@@ -253,7 +259,7 @@ export async function toggleUserStatusAction(id: string) {
 
     return {
       success: true,
-      data: updated,
+      data: sanitizeUser(updated),
       message: newStatus === "LOCKED"
         ? `Đã tạm khóa tài khoản: ${updated.name}. Nhân sự này sẽ không thể đăng nhập.`
         : `Đã mở khóa hoạt động cho tài khoản: ${updated.name}.`,

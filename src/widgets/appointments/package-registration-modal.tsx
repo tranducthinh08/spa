@@ -39,8 +39,10 @@ export function PackageRegistrationModal({
 
   const service = appointment.service;
   const customer = appointment.customer;
-  const packagePrice = service?.packagePrice || (service?.singlePrice ? service.singlePrice * 10 * 0.85 : 0);
-  const packageSessions = service?.packageSessions || 16;
+  const packageSessions = service?.packageSessions || 10;
+  const packagePrice =
+    service?.packagePrice ||
+    (service?.singlePrice ? service.singlePrice * packageSessions * 0.85 : 0);
   const safeDiscount = Math.min(packagePrice, Math.max(0, discountAmount || 0));
   const finalAmount = Math.max(0, packagePrice - safeDiscount);
 
@@ -186,7 +188,7 @@ export function PackageRegistrationModal({
             <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-900 text-[11px] flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse shrink-0"></span>
               <span>
-                Ca trị liệu này sẽ được <strong>tự động liên kết và trừ 1 buổi</strong> ngay khi bạn xác nhận!
+                Thẻ sẽ được kích hoạt ngay và <strong>tự động liên kết vào ca này</strong> (khấu trừ 1 buổi • 0 ₫ khi hoàn tất ca)!
               </span>
             </div>
 

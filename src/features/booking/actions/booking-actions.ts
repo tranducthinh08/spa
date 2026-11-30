@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
@@ -105,13 +106,16 @@ export async function createBookingAction(input: CreateBookingInput) {
         );
       }
 
+      const guestEntropy = crypto.randomBytes(2).toString("hex");
       const customer =
         existingByContact ||
         (await tx.user.create({
           data: {
             name: cleanName,
             phone: cleanPhone,
-            email: input.customerEmail?.trim() || `guest.${Date.now()}@plumeria.vn`,
+            email:
+              input.customerEmail?.trim() ||
+              `guest.${Date.now()}.${guestEntropy}@plumeria.vn`,
             role: "CUSTOMER",
             membershipTier: "SILVER",
             healthNotes: input.healthNotes?.trim() || null,
@@ -134,7 +138,8 @@ export async function createBookingAction(input: CreateBookingInput) {
         const totalSessions = service.packageSessions || 10;
         const expiryDate = new Date();
         expiryDate.setFullYear(expiryDate.getFullYear() + 1);
-        const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+        const pkgEntropy = crypto.randomBytes(2).toString("hex").toUpperCase();
+        const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${pkgEntropy}`;
 
         const createdPkg = await tx.customerPackage.create({
           data: {
@@ -162,7 +167,11 @@ export async function createBookingAction(input: CreateBookingInput) {
         if (!pkg || pkg.customerId !== customer.id) {
           throw new Error("Thẻ liệu trình không thuộc về khách hàng này.");
         }
-        if (pkg.status !== "ACTIVE" || pkg.remainingSessions <= 0) {
+        if (
+          pkg.status !== "ACTIVE" ||
+          pkg.remainingSessions <= 0 ||
+          pkg.expiryDate <= new Date()
+        ) {
           throw new Error("Thẻ liệu trình đã hết buổi hoặc không còn hiệu lực.");
         }
         if (pkg.serviceId !== service.id) {
@@ -307,7 +316,11 @@ export async function getBookingWizardDataAction(
               where: { phone: customerPhone.trim(), role: "CUSTOMER" },
               include: {
                 customerPackages: {
-                  where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+                  where: {
+                    status: "ACTIVE",
+                    remainingSessions: { gt: 0 },
+                    expiryDate: { gt: new Date() },
+                  },
                   include: { service: true },
                 },
               },
@@ -417,7 +430,11 @@ export async function lookupCustomerPackagesAction(phone: string) {
         membershipTier: true,
         healthNotes: true,
         customerPackages: {
-          where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
+          where: {
+            status: "ACTIVE",
+            remainingSessions: { gt: 0 },
+            expiryDate: { gt: new Date() },
+          },
           include: { service: true },
           orderBy: { expiryDate: "asc" },
         },

@@ -1,23 +1,12 @@
 "use server";
 
-import crypto from "crypto";
 import { prisma } from "@/shared/lib/prisma";
 import { signSession, verifySession, SESSION_COOKIE_NAME } from "../lib/auth-session";
+import { hashPassword, verifyPassword } from "../lib/password-hash";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-// Timing-safe password comparison
-function safeComparePassword(stored: string, input: string): boolean {
-  if (!stored) return false;
-  const storedBuf = Buffer.from(stored, "utf-8");
-  const inputBuf = Buffer.from(input, "utf-8");
-  if (storedBuf.length !== inputBuf.length) {
-    const dummy = Buffer.alloc(inputBuf.length);
-    crypto.timingSafeEqual(dummy, dummy);
-    return false;
-  }
-  return crypto.timingSafeEqual(storedBuf, inputBuf);
-}
+const ALLOWED_STAFF_ROLES = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"];
 
 export async function loginAction(formData: {
   emailOrPhone: string;
@@ -53,7 +42,7 @@ export async function loginAction(formData: {
       };
     }
 
-    if (user.password && !safeComparePassword(user.password, password)) {
+    if (user.password && !verifyPassword(user.password, password)) {
       return { success: false, error: "Mật khẩu không chính xác. Mặc định là: admin" };
     }
 
@@ -104,10 +93,24 @@ export async function loginAction(formData: {
 
 export async function quickDemoLoginAction(role: string, redirectTo?: string) {
   try {
+    if (process.env.DISABLE_DEMO_LOGIN === "true") {
+      return {
+        success: false,
+        error: "Tính năng đăng nhập nhanh Demo đã bị tắt trên môi trường này.",
+      };
+    }
+
     if (role === "CUSTOMER") {
       return {
         success: false,
         error: "Tài khoản Thượng khách không có quyền truy cập cổng Quản trị Spa.",
+      };
+    }
+
+    if (!ALLOWED_STAFF_ROLES.includes(role)) {
+      return {
+        success: false,
+        error: `Vai trò không hợp lệ: ${role}`,
       };
     }
 
@@ -119,6 +122,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
     if (!user) {
       const firstBranch = await prisma.branch.findFirst({ orderBy: { createdAt: "asc" } });
       const branchId = firstBranch?.id;
+      const defaultHashedPassword = hashPassword("admin");
 
       if (role === "BRANCH_MANAGER") {
         user = await prisma.user.create({
@@ -126,7 +130,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             name: "Vũ Minh Châu",
             email: "manager.langha@plumeria.vn",
             phone: "0912345678",
-            password: "admin",
+            password: defaultHashedPassword,
             role: "BRANCH_MANAGER",
             branchId,
             avatar: "https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=120&q=80",
@@ -139,7 +143,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             name: "Hoàng Đức Long",
             email: "admin@plumeria.vn",
             phone: "0903456789",
-            password: "admin",
+            password: defaultHashedPassword,
             role: "SUPER_ADMIN",
             avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80",
           },
@@ -151,7 +155,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             name: "Lê Thuỳ Linh",
             email: "letan.langha@plumeria.vn",
             phone: "0922334455",
-            password: "admin",
+            password: defaultHashedPassword,
             role: "RECEPTIONIST",
             branchId,
             avatar: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=120&q=80",
@@ -164,7 +168,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             name: "Lê Hoài An",
             email: "ktv.an@plumeria.vn",
             phone: "0933445577",
-            password: "admin",
+            password: defaultHashedPassword,
             role: "THERAPIST",
             branchId,
             avatar: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=120&q=80",

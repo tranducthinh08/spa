@@ -16,6 +16,33 @@ export interface BranchInput {
   vipRoomCount?: number;
 }
 
+export async function getBranchOptionsAction() {
+  try {
+    const session = await getCurrentSessionAction();
+    if (
+      !session ||
+      !["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"].includes(session.role)
+    ) {
+      return { success: false, error: "Unauthorized access." };
+    }
+
+    const branches = await prisma.branch.findMany({
+      where: {
+        status: "ACTIVE",
+        ...(session.role !== "SUPER_ADMIN" && session.branchId
+          ? { id: session.branchId }
+          : {}),
+      },
+      select: { id: true, code: true, name: true },
+      orderBy: { createdAt: "asc" },
+    });
+
+    return { success: true, data: branches };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
 export async function getBranchesAction() {
   try {
     const session = await getCurrentSessionAction();

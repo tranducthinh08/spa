@@ -654,23 +654,41 @@ export async function registerPackageAndLinkAction(params: {
       return { success: false, error: "Không thể gán gói cho ca đã hoàn tất hoặc đã hủy." };
     }
 
+    if (params.customerId && params.customerId !== apt.customerId) {
+      return { success: false, error: "Hồ sơ khách hàng không khớp với ca trị liệu hiện tại." };
+    }
+
+    if (params.serviceId && params.serviceId !== apt.serviceId) {
+      return { success: false, error: "Dịch vụ đăng ký gói không khớp với dịch vụ của ca trị liệu này." };
+    }
+
     const service = await prisma.service.findUnique({
-      where: { id: params.serviceId },
+      where: { id: apt.serviceId },
     });
     if (!service || !service.packagePrice) {
       return { success: false, error: "Dịch vụ này không có biểu phí gói liệu trình dài hạn." };
     }
 
     const customer = await prisma.user.findUnique({
-      where: { id: params.customerId },
+      where: { id: apt.customerId },
     });
-    if (!customer) {
+    if (!customer || customer.role !== "CUSTOMER") {
       return { success: false, error: "Không tìm thấy hồ sơ thượng khách." };
     }
 
-    const totalSessions = service.packageSessions || 16;
+    const totalSessions = service.packageSessions || 10;
     const basePrice = service.packagePrice;
-    const discount = Math.min(basePrice, Math.max(0, params.discountAmount || 0));
+    let discount = Math.min(basePrice, Math.max(0, params.discountAmount || 0));
+    if (session.role === "RECEPTIONIST") {
+      const tierPct =
+        customer.membershipTier === "ROYAL_VIP"
+          ? 0.15
+          : customer.membershipTier === "GOLD"
+          ? 0.1
+          : 0.05;
+      const maxReceptionistDiscount = Math.round(basePrice * tierPct);
+      discount = Math.min(discount, maxReceptionistDiscount);
+    }
     const finalAmount = Math.max(0, basePrice - discount);
 
     const expiryDate = new Date();
@@ -678,10 +696,10 @@ export async function registerPackageAndLinkAction(params: {
 
     const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
     const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${entropy}`;
-    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${entropy}`;
+    const invoiceNumber = `INV-PKG-${Date.now().toString().slice(-6)}-${entropy}`;
 
-    const matchedBranch = await resolveBranch(params.branchId);
-    const resolvedBranchId = matchedBranch?.id || params.branchId;
+    // Always bind invoice to the appointment's branch to prevent cross-branch accounting drift
+    const resolvedBranchId = apt.branchId;
 
     const transactionResult = await prisma.$transaction(async (tx) => {
       const freshApt = await tx.appointment.findUnique({

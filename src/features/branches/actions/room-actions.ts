@@ -24,6 +24,13 @@ export async function getBranchRoomsAction(branchParam: string) {
     const matched = await resolveBranch(branchParam);
     const branchId = matched?.id || branchParam;
 
+    if (session.role !== "SUPER_ADMIN" && session.branchId && branchId !== session.branchId) {
+      return {
+        success: false,
+        error: "Bạn chỉ có quyền xem buồng phòng tại chi nhánh mình phụ trách.",
+      };
+    }
+
     const rooms = await prisma.roomBed.findMany({
       where: { branchId },
       include: {

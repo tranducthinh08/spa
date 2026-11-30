@@ -135,7 +135,11 @@ export async function linkPackageToAppointmentTransaction(
       if (!pkg || pkg.customerId !== apt.customerId) {
         throw new Error("Thẻ liệu trình không thuộc về khách hàng này.");
       }
-      if (pkg.status !== "ACTIVE" || pkg.remainingSessions <= 0) {
+      if (
+        pkg.status !== "ACTIVE" ||
+        pkg.remainingSessions <= 0 ||
+        pkg.expiryDate <= new Date()
+      ) {
         throw new Error("Thẻ liệu trình đã hết buổi hoặc không còn hiệu lực.");
       }
       if (pkg.serviceId !== apt.serviceId) {

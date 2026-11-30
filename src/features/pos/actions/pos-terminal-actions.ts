@@ -59,12 +59,12 @@ export async function getPosTerminalDataAction(
         where: { role: "CUSTOMER" },
         include: {
           customerPackages: {
-            where: { status: "ACTIVE" },
+            where: { status: "ACTIVE", remainingSessions: { gt: 0 } },
             include: { service: true },
           },
         },
-        orderBy: { name: "asc" },
-        take: 50,
+        orderBy: [{ createdAt: "desc" }, { name: "asc" }],
+        take: 300,
       }),
       prisma.branch.findMany({
         where: { status: "ACTIVE" },
@@ -232,13 +232,23 @@ export async function sellPackageAction(params: {
     const customer = await prisma.user.findUnique({
       where: { id: params.customerId },
     });
-    if (!customer) {
+    if (!customer || customer.role !== "CUSTOMER") {
       return { success: false, error: "Không tìm thấy thông tin thượng khách." };
     }
 
-    const totalSessions = service.packageSessions || 16;
+    const totalSessions = service.packageSessions || 10;
     const basePrice = service.packagePrice;
-    const discount = Math.min(basePrice, Math.max(0, params.discountAmount || 0));
+    let discount = Math.min(basePrice, Math.max(0, params.discountAmount || 0));
+    if (session.role === "RECEPTIONIST") {
+      const tierPct =
+        customer.membershipTier === "ROYAL_VIP"
+          ? 0.15
+          : customer.membershipTier === "GOLD"
+          ? 0.1
+          : 0.05;
+      const maxReceptionistDiscount = Math.round(basePrice * tierPct);
+      discount = Math.min(discount, maxReceptionistDiscount);
+    }
     const finalAmount = Math.max(0, basePrice - discount);
 
     const expiryDate = new Date();
@@ -246,7 +256,7 @@ export async function sellPackageAction(params: {
 
     const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
     const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${entropy}`;
-    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}-${entropy}`;
+    const invoiceNumber = `INV-PKG-${Date.now().toString().slice(-6)}-${entropy}`;
 
     const branchToUse = (session.role !== "SUPER_ADMIN" && session.branchId) ? session.branchId : params.branchId;
     const matchedBranch = await resolveBranch(branchToUse);

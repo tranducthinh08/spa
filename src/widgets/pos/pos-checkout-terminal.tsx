@@ -54,6 +54,7 @@ export function PosCheckoutTerminal({
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [customDiscount, setCustomDiscount] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback] = useState("Dịch vụ xuất sắc, thượng khách rất hài lòng.");
   const [rating] = useState(5);
 
@@ -124,11 +125,13 @@ export function PosCheckoutTerminal({
     setSelectedAptId(apt.id);
     setCashReceived(0);
     setCustomDiscount(0);
+    setErrorMsg(null);
   };
 
   const handleCheckout = async () => {
     if (!selectedApt) return;
     setSubmitting(true);
+    setErrorMsg(null);
     const res = await checkoutAppointmentAction({
       appointmentId: selectedApt.id,
       paymentMethod,
@@ -143,7 +146,7 @@ export function PosCheckoutTerminal({
       onCheckoutSuccess(res.data.invoice);
       onRefresh();
     } else {
-      alert(res.error || "Có lỗi xảy ra khi hoàn tất ca trị liệu.");
+      setErrorMsg(res.error || "Có lỗi xảy ra khi hoàn tất ca trị liệu.");
     }
     setSubmitting(false);
   };
@@ -432,6 +435,12 @@ export function PosCheckoutTerminal({
                 </span>
               </div>
             </div>
+
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                ⚠️ {errorMsg}
+              </div>
+            )}
 
             {/* Submit Action */}
             <button

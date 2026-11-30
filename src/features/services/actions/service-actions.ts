@@ -21,6 +21,14 @@ export interface ServiceInput {
 // Lấy danh sách dịch vụ và chuyên mục cho trang Admin
 export async function getAdminServicesAction() {
   try {
+    const session = await getCurrentSessionAction();
+    if (!session || !["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"].includes(session.role)) {
+      return {
+        success: false,
+        error: "Unauthorized access: Vui lòng đăng nhập cán bộ quản trị.",
+      };
+    }
+
     const [services, categories] = await Promise.all([
       prisma.service.findMany({
         include: {

@@ -57,9 +57,18 @@ export async function updateCustomerHealthNotesAction(
       return { success: false, error: "Unauthorized: Quyền truy cập bị từ chối." };
     }
 
+    const target = await prisma.user.findUnique({
+      where: { id: customerId },
+      select: { id: true, role: true },
+    });
+    if (!target || target.role !== "CUSTOMER") {
+      return { success: false, error: "Không tìm thấy hồ sơ thượng khách hợp lệ." };
+    }
+
     const updated = await prisma.user.update({
       where: { id: customerId },
-      data: { healthNotes },
+      data: { healthNotes: healthNotes.trim() },
+      select: { id: true, name: true, phone: true, healthNotes: true },
     });
     safeRevalidatePath(`/admin/customers`);
     return { success: true, data: updated };
@@ -81,11 +90,18 @@ export async function buyNewCustomerPackageAction(data: {
       return { success: false, error: "Unauthorized: Chỉ Lễ Tân hoặc Quản lý mới được tạo thẻ liệu trình." };
     }
 
-    const service = await prisma.service.findUnique({
-      where: { id: data.serviceId },
-    });
+    const [service, customer] = await Promise.all([
+      prisma.service.findUnique({ where: { id: data.serviceId } }),
+      prisma.user.findUnique({
+        where: { id: data.customerId },
+        select: { id: true, role: true },
+      }),
+    ]);
 
     if (!service) throw new Error("Dịch vụ không tồn tại");
+    if (!customer || customer.role !== "CUSTOMER") {
+      throw new Error("Không tìm thấy hồ sơ thượng khách hợp lệ.");
+    }
     if (!Number.isFinite(data.totalSessions) || data.totalSessions < 1) {
       throw new Error("Số buổi của gói liệu trình phải lớn hơn 0.");
     }

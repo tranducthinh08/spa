@@ -52,7 +52,7 @@ export async function getDashboardMetricsAction(
       commissions,
       periodAppointments,
       allPeriodServiceNames,
-      lowStockInventories,
+      candidateInventories,
       periodInvoices,
     ] = await Promise.all([
       priorDateFilter
@@ -128,16 +128,19 @@ export async function getDashboardMetricsAction(
         select: { service: { select: { name: true } } },
       }),
       prisma.branchInventory.findMany({
-        where: { ...branchFilter, quantity: { lte: 200 } },
+        where: branchFilter,
         include: { product: true, branch: true },
         orderBy: { quantity: "asc" },
-        take: 6,
       }),
       prisma.invoice.findMany({
         where: { ...branchFilter, status: "PAID", ...periodDateFilter },
         select: { finalAmount: true, createdAt: true },
       }),
     ]);
+
+    const lowStockInventories = candidateInventories
+      .filter((item) => item.quantity <= item.reorderLevel)
+      .slice(0, 6);
 
     // Consolidate total revenue directly from periodInvoices (eliminates redundant aggregate query)
     const totalRevenue = periodInvoices.reduce((s, inv) => s + inv.finalAmount, 0);

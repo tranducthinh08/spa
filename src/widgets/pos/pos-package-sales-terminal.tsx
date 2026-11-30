@@ -30,6 +30,7 @@ export function PosPackageSalesTerminal({
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK_TRANSFER" | "CARD">("BANK_TRANSFER");
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectedService = packageServices.find((s) => s.id === selectedServiceId);
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
@@ -40,11 +41,12 @@ export function PosPackageSalesTerminal({
   const handleSellPackage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomerId || !selectedServiceId || !targetBranchId) {
-      alert("Vui lòng chọn đầy đủ thông tin Thượng khách, Gói liệu trình và Chi nhánh.");
+      setErrorMsg("Vui lòng chọn đầy đủ thông tin Thượng khách, Gói liệu trình và Chi nhánh.");
       return;
     }
 
     setSubmitting(true);
+    setErrorMsg(null);
     const res = await sellPackageAction({
       customerId: selectedCustomerId,
       serviceId: selectedServiceId,
@@ -57,7 +59,7 @@ export function PosPackageSalesTerminal({
       onSaleSuccess(res.data.invoice);
       onRefresh();
     } else {
-      alert(res.error || "Có lỗi xảy ra khi phát hành thẻ liệu trình.");
+      setErrorMsg(res.error || "Có lỗi xảy ra khi phát hành thẻ liệu trình.");
     }
     setSubmitting(false);
   };
@@ -204,6 +206,12 @@ export function PosPackageSalesTerminal({
             />
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+            ⚠️ {errorMsg}
+          </div>
+        )}
 
         {/* Total Summary */}
         <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#E5E2DD] flex items-center justify-between">
