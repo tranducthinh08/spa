@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { AlertTriangle, Trash2, X } from "lucide-react";
 import { deleteCustomerAction } from "@/features/crm/actions/customer-actions";
+import { ModalPortal } from "@/shared/components/modal-portal";
 
 interface DeleteCustomerModalProps {
   customer: {
@@ -62,8 +63,9 @@ export function DeleteCustomerModal({
   };
 
   return (
+    <ModalPortal>
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-customer-title"
@@ -139,5 +141,6 @@ export function DeleteCustomerModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

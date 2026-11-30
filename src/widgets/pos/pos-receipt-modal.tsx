@@ -3,6 +3,7 @@
 import React from "react";
 import { Printer, X, CheckCircle2, QrCode, Sparkles } from "lucide-react";
 import { formatVND, formatTimeVN, formatDateVN } from "@/shared/lib/utils";
+import { ModalPortal } from "@/shared/components/modal-portal";
 
 interface PosReceiptModalProps {
   isOpen: boolean;
@@ -26,7 +27,8 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       {/* Print stylesheet override */}
       <style jsx global>{`
         @media print {
@@ -216,5 +218,6 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }
