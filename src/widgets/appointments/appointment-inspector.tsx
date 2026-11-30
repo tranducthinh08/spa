@@ -28,6 +28,7 @@ import {
   formatTimeVN,
   formatVND,
   getVNDateString,
+  isPastVNDateTime,
 } from "@/shared/lib/utils";
 import {
   linkPackageToAppointmentAction,
@@ -170,13 +171,32 @@ export function AppointmentInspector({
     onRefresh();
   };
 
+  const todayVN = getVNDateString();
+  const originalDate = appointment ? getVNDateString(appointment.startTime) : "";
+  const originalTime = appointment ? formatTimeVN(appointment.startTime) : "";
+  const isTimeEdited = Boolean(
+    appointment && (editDate !== originalDate || editTime !== originalTime)
+  );
+  const isEditedTimePast = Boolean(
+    isTimeEdited &&
+      editDate &&
+      editTime &&
+      isPastVNDateTime(buildVNDateTime(editDate, editTime))
+  );
+
   const handleSaveReassign = async () => {
+    const nextStart = buildVNDateTime(editDate, editTime);
+    if (isTimeEdited && isPastVNDateTime(nextStart)) {
+      setErrorMsg(
+        "Không thể dời lịch hẹn sang khung giờ đã qua. Vui lòng chọn thời gian từ hiện tại trở đi."
+      );
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
-    const nextStart = buildVNDateTime(editDate, editTime);
     const res = await rescheduleOrReassignAppointmentAction({
       appointmentId: appointment.id,
-      startTime: nextStart.toISOString(),
+      startTime: isTimeEdited ? nextStart.toISOString() : undefined,
       roomBedId: editRoomId || undefined,
       therapistId: editTherapistId || undefined,
     });
@@ -209,30 +229,13 @@ export function AppointmentInspector({
   return (
     <div className="bg-white rounded-2xl border border-[#E5E2DD] shadow-sm p-5 space-y-4 relative overflow-hidden text-[#1C1C19]">
       {/* Customer VIP Profile Card */}
-      <div className="bg-[#FAF7F2] p-4 rounded-xl border border-[#E5E2DD] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-full bg-[#1B3B2B] text-[#FED488] flex items-center justify-center text-base font-bold font-serif shrink-0 border border-[#C5A059]/40">
-            {appointment.customer?.name?.charAt(0) || "K"}
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-[#032517] flex items-center gap-1.5">
-              <span className="truncate">{appointment.customer?.name}</span>
-              <Crown className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-            </div>
-            <div className="text-xs text-[#775A19] font-medium truncate">
-              {appointment.customer?.phone} • {appointment.customer?.membershipTier || "SILVER"}
-            </div>
-            {appointment.branch?.name && (
-              <div className="text-[10px] text-stone-500 truncate mt-0.5">
-                {appointment.branch.name}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="text-right shrink-0">
+      <div className="bg-[#FAF7F2] p-3.5 rounded-xl border border-[#E5E2DD] space-y-2.5">
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E5E2DD]/70">
+          <span className="text-[10px] text-[#424843] font-mono font-semibold truncate">
+            {appointment.bookingCode}
+          </span>
           <span
-            className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+            className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase shrink-0 ${
               isInProgress
                 ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
                 : isCheckedIn
@@ -246,8 +249,25 @@ export function AppointmentInspector({
           >
             {appointment.status}
           </span>
-          <div className="text-[10px] text-[#424843] mt-1 font-mono">
-            {appointment.bookingCode}
+        </div>
+
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-full bg-[#1B3B2B] text-[#FED488] flex items-center justify-center text-base font-bold font-serif shrink-0 border border-[#C5A059]/40">
+            {appointment.customer?.name?.charAt(0) || "K"}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-bold text-[#032517] flex items-center gap-1.5">
+              <span className="truncate">{appointment.customer?.name}</span>
+              <Crown className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            </div>
+            <div className="text-xs text-[#775A19] font-medium truncate">
+              {appointment.customer?.phone} • {appointment.customer?.membershipTier || "SILVER"}
+            </div>
+            {appointment.branch?.name && (
+              <div className="text-[10px] text-stone-500 truncate mt-0.5">
+                {appointment.branch.name}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -303,6 +323,7 @@ export function AppointmentInspector({
                 </label>
                 <input
                   type="date"
+                  min={todayVN}
                   value={editDate}
                   onChange={(e) => setEditDate(e.target.value)}
                   className="w-full px-2 py-1.5 rounded-lg border border-[#E5E2DD] bg-white text-[11px]"
@@ -320,6 +341,11 @@ export function AppointmentInspector({
                 />
               </div>
             </div>
+            {isEditedTimePast && (
+              <p className="text-[10px] text-red-600 font-medium">
+                Khung giờ mới đã qua, vui lòng chọn thời gian từ hiện tại trở đi.
+              </p>
+            )}
 
             <div>
               <label className="text-[10px] font-semibold text-[#775A19] block mb-0.5">
@@ -358,7 +384,7 @@ export function AppointmentInspector({
             <button
               type="button"
               onClick={handleSaveReassign}
-              disabled={loading}
+              disabled={loading || isEditedTimePast}
               className="w-full py-1.5 rounded-lg bg-[#1B3B2B] text-[#FED488] font-bold text-[11px] hover:bg-[#032517] disabled:opacity-50"
             >
               {loading ? "Đang kiểm tra xung đột..." : "Lưu Điều Phối Mới"}

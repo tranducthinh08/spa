@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useMemo } from "react";
-import { Sparkles, Crown, AlertCircle, AlertTriangle, Building2 } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Sparkles, Crown, AlertCircle, AlertTriangle, Building2, Clock } from "lucide-react";
 import {
+  buildVNDateTime,
+  formatDateVN,
   formatTimeVN,
   getVNDateString,
   getVNMinutesFromMidnight,
+  isPastVNDate,
+  isPastVNDateTime,
 } from "@/shared/lib/utils";
 
 interface TimelineRoom {
@@ -46,6 +50,7 @@ interface PackedApt {
   leftPct: number;
   widthPct: number;
   lane: number;
+  isOutOfHours?: boolean;
 }
 
 function getClippedIntervalMinutes(startTime: Date | string, endTime: Date | string) {
@@ -71,9 +76,14 @@ function packAppointmentLanes(apts: any[]): { packed: PackedApt[]; laneCount: nu
   const packed: PackedApt[] = [];
 
   for (const apt of sorted) {
-    const { clampedStart, clampedEnd } = getClippedIntervalMinutes(apt.startTime, apt.endTime);
-    const leftPct = ((clampedStart - START_MINUTES) / TOTAL_MINUTES) * 100;
+    const { startMin, endMin, clampedStart, clampedEnd } = getClippedIntervalMinutes(
+      apt.startTime,
+      apt.endTime
+    );
+    const isOutOfHours = startMin < START_MINUTES || endMin > END_MINUTES;
+    const rawLeftPct = ((clampedStart - START_MINUTES) / TOTAL_MINUTES) * 100;
     const rawWidthPct = ((clampedEnd - clampedStart) / TOTAL_MINUTES) * 100;
+    const leftPct = rawWidthPct === 0 && rawLeftPct >= 96.5 ? 96.5 : rawLeftPct;
     // Enforce minimal clickable width (3.5% ~ 27min) without spilling past 100%
     const widthPct = Math.min(Math.max(0, 100 - leftPct), Math.max(3.5, rawWidthPct));
     const visualEndMin = clampedStart + (widthPct / 100) * TOTAL_MINUTES;
@@ -91,6 +101,7 @@ function packAppointmentLanes(apts: any[]): { packed: PackedApt[]; laneCount: nu
       leftPct,
       widthPct,
       lane: assignedLane,
+      isOutOfHours,
     });
   }
 
@@ -135,13 +146,33 @@ export function TimelineGanttMatrix({
     [activeInProgressRoomIds]
   );
 
-  const todayVN = getVNDateString();
+  const [nowMs, setNowMs] = useState<number | null>(null);
+  const [pastSlotNotice, setPastSlotNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    setPastSlotNotice(null);
+  }, [selectedDate]);
+
+  const nowDate = nowMs !== null ? new Date(nowMs) : null;
+  const todayVN = nowDate ? getVNDateString(nowDate) : getVNDateString();
+  const isPastDay = isPastVNDate(selectedDate, nowDate || new Date());
   const isToday = selectedDate === todayVN;
-  const nowMinutes = isToday ? getVNMinutesFromMidnight(new Date()) : -1;
+  const nowMinutes = isToday && nowDate ? getVNMinutesFromMidnight(nowDate) : -1;
   const nowPercent =
     isToday && nowMinutes >= START_MINUTES && nowMinutes <= END_MINUTES
       ? ((nowMinutes - START_MINUTES) / TOTAL_MINUTES) * 100
       : null;
+  const pastOverlayPercent = isPastDay
+    ? 100
+    : isToday && nowMinutes > START_MINUTES
+    ? Math.min(100, ((nowMinutes - START_MINUTES) / TOTAL_MINUTES) * 100)
+    : 0;
 
   // Group rooms by branch when showing multiple branches
   const branchGroups = useMemo(() => {
@@ -189,7 +220,7 @@ export function TimelineGanttMatrix({
         className="flex hover:bg-[#FCF9F4] transition"
       >
         {/* Room Metadata Column */}
-        <div className="w-56 shrink-0 p-2.5 px-3 border-r border-[#E5E2DD] flex flex-col justify-center bg-[#FAF7F2]/40">
+        <div className="w-48 shrink-0 p-2.5 px-3 border-r border-[#E5E2DD] flex flex-col justify-center bg-[#FAF7F2]/40">
           <div className="text-xs font-bold text-[#032517] flex items-center gap-1.5">
             {room.type === "AI_CABIN" ? (
               <Sparkles className="w-3.5 h-3.5 text-purple-700 shrink-0" />
@@ -229,24 +260,60 @@ export function TimelineGanttMatrix({
             const rect = e.currentTarget.getBoundingClientRect();
             const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             const rawMinutes = START_MINUTES + relX * TOTAL_MINUTES;
-            const snappedMinutes = Math.floor(rawMinutes / 30) * 30;
+            const snappedMinutes = Math.min(
+              END_MINUTES - 30,
+              Math.floor(rawMinutes / 30) * 30
+            );
             const hh = String(Math.floor(snappedMinutes / 60)).padStart(2, "0");
             const mm = String(snappedMinutes % 60).padStart(2, "0");
-            onQuickBookSlot(room, `${hh}:${mm}`);
+            const slotStr = `${hh}:${mm}`;
+            if (isPastVNDateTime(buildVNDateTime(selectedDate, slotStr), Date.now())) {
+              setPastSlotNotice(
+                `Khung giờ ${slotStr} ngày ${formatDateVN(`${selectedDate}T12:00:00+07:00`)} đã trôi qua, không thể xếp lịch mới.`
+              );
+              return;
+            }
+            setPastSlotNotice(null);
+            onQuickBookSlot(room, slotStr);
           }}
         >
-          {hours.map((h) => (
+          {hours.map((h) => {
+            const isHourBlocked =
+              isPastDay || (isToday && nowMinutes >= h * 60 + 30);
+            const isHourPartiallyPast =
+              !isHourBlocked && isToday && nowMinutes >= h * 60;
+
+            return (
+              <div
+                key={h}
+                data-slot-cell="true"
+                className={`h-full ${
+                  !onQuickBookSlot || isMaintenance
+                    ? "pointer-events-none"
+                    : isHourBlocked
+                    ? "cursor-not-allowed"
+                    : "cursor-crosshair hover:bg-[#FED488]/10"
+                }`}
+                title={
+                  !onQuickBookSlot || isMaintenance
+                    ? undefined
+                    : isHourBlocked
+                    ? `Khung giờ ${String(h).padStart(2, "0")}:00 đã qua, không thể xếp lịch mới`
+                    : isHourPartiallyPast
+                    ? `Nhấp nửa sau ô để xếp lịch nhanh vào ${room.name} lúc ${String(h).padStart(2, "0")}:30`
+                    : `Nhấp để xếp lịch nhanh vào ${room.name} lúc ${String(h).padStart(2, "0")}:00`
+                }
+              />
+            );
+          })}
+
+          {/* Past Time Shaded Overlay */}
+          {pastOverlayPercent > 0 && (
             <div
-              key={h}
-              data-slot-cell="true"
-              className={`h-full ${onQuickBookSlot && !isMaintenance ? "cursor-crosshair hover:bg-[#FED488]/10" : "pointer-events-none"}`}
-              title={
-                onQuickBookSlot && !isMaintenance
-                  ? `Nhấp để xếp lịch nhanh vào ${room.name} lúc ${String(h).padStart(2, "0")}:00`
-                  : undefined
-              }
+              style={{ width: `${pastOverlayPercent}%` }}
+              className="absolute inset-y-0 left-0 bg-stone-200/45 pointer-events-none z-0"
             />
-          ))}
+          )}
 
           {/* Current Time Indicator */}
           {nowPercent !== null && (
@@ -257,7 +324,7 @@ export function TimelineGanttMatrix({
           )}
 
           {/* Appointment Blocks */}
-          {packed.map(({ apt, leftPct, widthPct, lane }) => {
+          {packed.map(({ apt, leftPct, widthPct, lane, isOutOfHours }) => {
             const isSelected = selectedAppointmentId === apt.id;
             const isInProgress = apt.status === "IN_PROGRESS";
             const isCheckedIn = apt.status === "CHECKED_IN";
@@ -272,33 +339,44 @@ export function TimelineGanttMatrix({
                   e.stopPropagation();
                   onSelectAppointment(apt);
                 }}
-                title={`${apt.customer?.name} • ${apt.service?.name} • KTV: ${apt.therapist?.name} • ${timeLabel} (${apt.status})`}
+                title={`${apt.customer?.name} • ${apt.service?.name} • KTV: ${apt.therapist?.name} • ${timeLabel} (${apt.status})${isOutOfHours ? " • Ngoài giờ (09:00-22:00)" : ""}`}
                 style={{
                   left: `${leftPct}%`,
                   width: `${widthPct}%`,
                   top: `${lane * LANE_HEIGHT + 6}px`,
                   height: `${LANE_HEIGHT - 8}px`,
                 }}
-                className={`absolute rounded-xl px-2 py-1 text-left transition-all flex flex-col justify-between shadow-2xs overflow-hidden ${getCardStyleClasses(
+                className={`absolute rounded-xl px-1.5 py-1 text-left transition-all flex flex-col justify-between shadow-2xs overflow-hidden ${getCardStyleClasses(
                   apt.status,
                   isSelected
                 )}`}
               >
                 <div className="flex items-center justify-between gap-1 w-full min-w-0">
-                  <span className="text-[11px] font-bold truncate leading-tight">
+                  <span className="text-[10.5px] font-bold truncate leading-tight">
                     {apt.customer?.name}
                   </span>
-                  {isInProgress && (
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                  )}
-                  {isCheckedIn && (
-                    <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
-                  )}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isOutOfHours && (
+                      <span
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[8.5px] font-semibold shrink-0"
+                        title="Ngoài khung giờ 09:00-22:00"
+                      >
+                        <Clock className="w-2.5 h-2.5" />
+                        {widthPct >= 12 ? "Ngoài giờ" : null}
+                      </span>
+                    )}
+                    {isInProgress && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    )}
+                    {isCheckedIn && (
+                      <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-1.5 text-[10px] opacity-90 w-full min-w-0">
-                  <span className="truncate">{therapistShort}</span>
-                  <span className="shrink-0 font-mono text-[9.5px]">{timeLabel}</span>
+                <div className="flex items-center justify-between gap-1 text-[9.5px] opacity-90 w-full min-w-0">
+                  {widthPct >= 10 && <span className="truncate">{therapistShort}</span>}
+                  <span className="shrink-0 font-mono text-[9px]">{timeLabel}</span>
                 </div>
               </button>
             );
@@ -311,10 +389,10 @@ export function TimelineGanttMatrix({
   return (
     <div className="bg-white rounded-2xl border border-[#E5E2DD] shadow-xs overflow-hidden flex flex-col w-full min-w-0">
       <div className="overflow-x-auto w-full">
-        <div className="min-w-[960px] flex flex-col">
+        <div className="min-w-[1040px] flex flex-col">
           {/* Header Axis */}
           <div className="flex border-b border-[#E5E2DD] bg-[#FAF7F2] text-[11px] font-semibold text-[#775A19]">
-            <div className="w-56 shrink-0 p-3 border-r border-[#E5E2DD] flex items-center justify-between">
+            <div className="w-48 shrink-0 p-3 border-r border-[#E5E2DD] flex items-center justify-between">
               <span>Phòng / Cabin Trị Liệu</span>
               <span className="text-[10px] text-stone-400 font-normal">{rooms.length} buồng</span>
             </div>
@@ -373,7 +451,7 @@ export function TimelineGanttMatrix({
               const rowHeight = Math.max(68, laneCount * LANE_HEIGHT + ROW_PADDING_Y);
               return (
                 <div style={{ minHeight: `${rowHeight}px` }} className="flex bg-amber-50/40">
-                  <div className="w-56 shrink-0 p-2.5 px-3 border-r border-[#E5E2DD] flex flex-col justify-center">
+                  <div className="w-48 shrink-0 p-2.5 px-3 border-r border-[#E5E2DD] flex flex-col justify-center">
                     <div className="text-xs font-bold text-amber-800 flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       <span>Ca lệch phòng chi nhánh</span>
@@ -426,6 +504,21 @@ export function TimelineGanttMatrix({
       </div>
 
       {/* Legend sub-footer */}
+      {pastSlotNotice && (
+        <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 text-[11px] font-medium text-amber-900 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>{pastSlotNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setPastSlotNotice(null)}
+            className="text-amber-700 hover:text-amber-950 font-semibold shrink-0"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
       <div className="p-3 bg-[#FAF7F2] border-t border-[#E5E2DD] flex flex-wrap items-center justify-between gap-2 text-xs text-[#424843]">
         <div className="flex flex-wrap items-center gap-3.5">
           <span className="flex items-center gap-1.5">
