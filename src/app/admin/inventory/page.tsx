@@ -1,5 +1,5 @@
 import React from "react";
-import { getInventoryStockAction } from "@/features/pos/actions/pos-actions";
+import { getInventoryWorkspaceAction } from "@/features/inventory/actions/inventory-actions";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { InventoryClientView } from "./inventory-client-view";
 
@@ -12,8 +12,8 @@ export default async function InventoryPage() {
       ? session.branchId
       : "ALL";
 
-  const res = await getInventoryStockAction(branchFilter);
-  const initialInventoryData = res.success ? res.data : null;
+  const res = await getInventoryWorkspaceAction(branchFilter);
+  const initialData = res.success && res.data ? res.data : null;
 
-  return <InventoryClientView initialInventoryData={initialInventoryData} />;
+  return <InventoryClientView initialData={initialData} />;
 }
