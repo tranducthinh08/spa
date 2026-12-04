@@ -1,12 +1,105 @@
 "use server";
 
 import { prisma } from "@/shared/lib/prisma";
-import { signSession, verifySession, SESSION_COOKIE_NAME } from "../lib/auth-session";
+import { verifySession, SESSION_COOKIE_NAME } from "../lib/auth-session";
+import { issueSessionCookie } from "../lib/session-cookie";
 import { hashPassword, verifyPassword } from "../lib/password-hash";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-const ALLOWED_STAFF_ROLES = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"];
+const ALLOWED_STAFF_ROLES = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST", "THERAPIST"] as const;
+type StaffRole = (typeof ALLOWED_STAFF_ROLES)[number];
+
+export interface DemoPersonaSummary {
+  id: string;
+  name: string;
+  role: StaffRole;
+  title: string;
+  branchName: string;
+  avatar: string;
+  branchCode?: string;
+}
+
+const ROLE_TITLES: Record<StaffRole, string> = {
+  SUPER_ADMIN: "Hội Đồng Quản Trị",
+  BRANCH_MANAGER: "Giám Đốc Chi Nhánh",
+  RECEPTIONIST: "Lễ Tân Trưởng & POS",
+  THERAPIST: "KTV Ngự Y Cung Đình",
+};
+
+const DEFAULT_AVATARS: Record<StaffRole, string> = {
+  SUPER_ADMIN: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80",
+  BRANCH_MANAGER: "https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=120&q=80",
+  RECEPTIONIST: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=120&q=80",
+  THERAPIST: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=120&q=80",
+};
+
+const FALLBACK_NAMES: Record<StaffRole, string> = {
+  SUPER_ADMIN: "Hoàng Đức Long",
+  BRANCH_MANAGER: "Vũ Minh Châu",
+  RECEPTIONIST: "Lê Thuỳ Linh",
+  THERAPIST: "Lê Hoài An",
+};
+
+async function findCanonicalDemoUserByRole(role: StaffRole) {
+  const activeUser = await prisma.user.findFirst({
+    where: { role, status: "ACTIVE" },
+    include: { branch: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (activeUser) return activeUser;
+
+  return prisma.user.findFirst({
+    where: { role },
+    include: { branch: true },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+export async function getDemoPersonasAction(): Promise<{
+  success: boolean;
+  data: DemoPersonaSummary[];
+}> {
+  if (process.env.DISABLE_DEMO_LOGIN === "true") {
+    return { success: true, data: [] };
+  }
+
+  try {
+    const users = await Promise.all(
+      ALLOWED_STAFF_ROLES.map((role) => findCanonicalDemoUserByRole(role))
+    );
+
+    const data: DemoPersonaSummary[] = ALLOWED_STAFF_ROLES.map((role, idx) => {
+      const u = users[idx];
+      return {
+        id: u?.id || role.toLowerCase(),
+        name: u?.name || FALLBACK_NAMES[role],
+        role,
+        title: ROLE_TITLES[role],
+        branchName:
+          u?.branch?.name ||
+          (role === "SUPER_ADMIN" ? "Toàn Chuỗi Toàn Quốc" : "Plumeria Láng Hạ (Flagship)"),
+        avatar: u?.avatar || DEFAULT_AVATARS[role],
+        branchCode: u?.branch?.code || (role === "SUPER_ADMIN" ? "ALL" : "LANG_HA"),
+      };
+    });
+
+    return { success: true, data };
+  } catch {
+    return {
+      success: true,
+      data: ALLOWED_STAFF_ROLES.map((role) => ({
+        id: role.toLowerCase(),
+        name: FALLBACK_NAMES[role],
+        role,
+        title: ROLE_TITLES[role],
+        branchName: role === "SUPER_ADMIN" ? "Toàn Chuỗi Toàn Quốc" : "Plumeria Láng Hạ (Flagship)",
+        avatar: DEFAULT_AVATARS[role],
+        branchCode: role === "SUPER_ADMIN" ? "ALL" : "LANG_HA",
+      })),
+    };
+  }
+}
 
 export async function loginAction(formData: {
   emailOrPhone: string;
@@ -46,7 +139,7 @@ export async function loginAction(formData: {
       return { success: false, error: "Mật khẩu không chính xác. Mặc định là: admin" };
     }
 
-    const token = await signSession({
+    await issueSessionCookie({
       userId: user.id,
       name: user.name,
       email: user.email,
@@ -55,21 +148,9 @@ export async function loginAction(formData: {
       branchId: user.branchId,
       branchCode: user.branch?.code,
       branchName: user.branch?.name,
+      avatar: user.avatar,
       membershipTier: user.membershipTier,
     });
-
-    try {
-      const cookieStore = await cookies();
-      cookieStore.set(SESSION_COOKIE_NAME, token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        path: "/",
-        maxAge: 86400, // 24 hours
-        sameSite: "lax",
-      });
-    } catch {
-      // Standalone script fallback
-    }
 
     return {
       success: true,
@@ -107,24 +188,22 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
       };
     }
 
-    if (!ALLOWED_STAFF_ROLES.includes(role)) {
+    if (!(ALLOWED_STAFF_ROLES as readonly string[]).includes(role)) {
       return {
         success: false,
         error: `Vai trò không hợp lệ: ${role}`,
       };
     }
 
-    let user = await prisma.user.findFirst({
-      where: { role },
-      include: { branch: true },
-    });
+    const staffRole = role as StaffRole;
+    let user = await findCanonicalDemoUserByRole(staffRole);
 
     if (!user) {
       const firstBranch = await prisma.branch.findFirst({ orderBy: { createdAt: "asc" } });
       const branchId = firstBranch?.id;
       const defaultHashedPassword = hashPassword("admin");
 
-      if (role === "BRANCH_MANAGER") {
+      if (staffRole === "BRANCH_MANAGER") {
         user = await prisma.user.create({
           data: {
             name: "Vũ Minh Châu",
@@ -133,11 +212,11 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             password: defaultHashedPassword,
             role: "BRANCH_MANAGER",
             branchId,
-            avatar: "https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=120&q=80",
+            avatar: DEFAULT_AVATARS.BRANCH_MANAGER,
           },
           include: { branch: true },
         });
-      } else if (role === "SUPER_ADMIN") {
+      } else if (staffRole === "SUPER_ADMIN") {
         user = await prisma.user.create({
           data: {
             name: "Hoàng Đức Long",
@@ -145,11 +224,11 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             phone: "0903456789",
             password: defaultHashedPassword,
             role: "SUPER_ADMIN",
-            avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80",
+            avatar: DEFAULT_AVATARS.SUPER_ADMIN,
           },
           include: { branch: true },
         });
-      } else if (role === "RECEPTIONIST") {
+      } else if (staffRole === "RECEPTIONIST") {
         user = await prisma.user.create({
           data: {
             name: "Lê Thuỳ Linh",
@@ -158,11 +237,11 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             password: defaultHashedPassword,
             role: "RECEPTIONIST",
             branchId,
-            avatar: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=120&q=80",
+            avatar: DEFAULT_AVATARS.RECEPTIONIST,
           },
           include: { branch: true },
         });
-      } else if (role === "THERAPIST") {
+      } else if (staffRole === "THERAPIST") {
         user = await prisma.user.create({
           data: {
             name: "Lê Hoài An",
@@ -171,7 +250,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
             password: defaultHashedPassword,
             role: "THERAPIST",
             branchId,
-            avatar: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=120&q=80",
+            avatar: DEFAULT_AVATARS.THERAPIST,
           },
           include: { branch: true },
         });
@@ -186,7 +265,7 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
       return { success: false, error: `Tài khoản ${user.name} đang ở trạng thái Tạm Khóa.` };
     }
 
-    const token = await signSession({
+    await issueSessionCookie({
       userId: user.id,
       name: user.name,
       email: user.email,
@@ -195,21 +274,9 @@ export async function quickDemoLoginAction(role: string, redirectTo?: string) {
       branchId: user.branchId,
       branchCode: user.branch?.code,
       branchName: user.branch?.name,
+      avatar: user.avatar,
       membershipTier: user.membershipTier,
     });
-
-    try {
-      const cookieStore = await cookies();
-      cookieStore.set(SESSION_COOKIE_NAME, token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        path: "/",
-        maxAge: 86400,
-        sameSite: "lax",
-      });
-    } catch {
-      // Standalone script fallback
-    }
 
     return {
       success: true,
@@ -253,16 +320,35 @@ export async function getCurrentSessionAction() {
       cookieStore.delete(SESSION_COOKIE_NAME);
       return null;
     }
-    if (session.branchId && !session.branchCode) {
-      const branch = await prisma.branch.findUnique({
-        where: { id: session.branchId },
-        select: { code: true, name: true },
-      });
-      if (branch) {
-        session.branchCode = branch.code;
-        session.branchName = branch.name;
-      }
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: session.userId },
+      select: {
+        name: true,
+        email: true,
+        phone: true,
+        role: true,
+        status: true,
+        avatar: true,
+        branchId: true,
+        branch: { select: { code: true, name: true } },
+      },
+    });
+
+    if (!dbUser || dbUser.status === "LOCKED" || dbUser.role === "CUSTOMER") {
+      cookieStore.delete(SESSION_COOKIE_NAME);
+      return null;
     }
+
+    session.name = dbUser.name;
+    session.email = dbUser.email;
+    session.phone = dbUser.phone;
+    session.role = dbUser.role as typeof session.role;
+    session.avatar = dbUser.avatar;
+    session.branchId = dbUser.branchId;
+    session.branchCode = dbUser.branch?.code ?? null;
+    session.branchName = dbUser.branch?.name ?? null;
+
     return session;
   } catch {
     return null;

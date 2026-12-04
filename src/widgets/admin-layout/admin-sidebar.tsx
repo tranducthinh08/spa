@@ -18,7 +18,7 @@ import {
   X,
   Check,
 } from "lucide-react";
-import { useRoleContext, DEMO_PERSONAS, RoleType } from "@/shared/components/role-switcher-bar";
+import { useRoleContext, RoleType } from "@/shared/components/role-switcher-bar";
 import { logoutAction } from "@/features/auth/actions/auth-actions";
 
 interface AdminSidebarProps {
@@ -27,7 +27,7 @@ interface AdminSidebarProps {
 
 export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
   const pathname = usePathname();
-  const { currentPersona, setPersona, selectedBranch } = useRoleContext();
+  const { currentPersona, setPersona, selectedBranch, demoPersonas } = useRoleContext();
   const [showRoleMenu, setShowRoleMenu] = useState(false);
 
   const getBranchBadge = (b: string) => {
@@ -207,7 +207,7 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          {DEMO_PERSONAS.map((p) => {
+          {demoPersonas.map((p) => {
             const isCurrent = currentPersona.role === p.role;
             return (
               <button

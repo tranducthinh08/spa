@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import {
   ShieldCheck,
   Building2,
@@ -32,6 +33,7 @@ export function AdminUsersClientView({
   initialStaff,
   initialBranches,
 }: AdminUsersClientViewProps) {
+  const router = useRouter();
   const { currentPersona, selectedBranch } = useRoleContext();
   const canManage = currentPersona.role === "SUPER_ADMIN" || currentPersona.role === "BRANCH_MANAGER";
 
@@ -324,6 +326,7 @@ export function AdminUsersClientView({
           setNotification(`Đã lưu thành công nhân sự: ${saved.name} (${saved.role})`);
           setTimeout(() => setNotification(null), 3500);
           loadData(selectedBranch);
+          router.refresh();
         }}
       />
     </div>

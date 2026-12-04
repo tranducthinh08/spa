@@ -13,6 +13,7 @@ export interface SessionPayload {
   branchId?: string | null;
   branchCode?: string | null;
   branchName?: string | null;
+  avatar?: string | null;
   membershipTier?: string;
   exp: number; // timestamp
 }

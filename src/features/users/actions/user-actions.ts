@@ -2,6 +2,7 @@
 
 import { prisma } from "@/shared/lib/prisma";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
+import { issueSessionCookie } from "@/features/auth/lib/session-cookie";
 import { hashPassword } from "@/features/auth/lib/password-hash";
 import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
@@ -142,8 +143,10 @@ export async function createStaffUserAction(input: StaffUserInput) {
       include: { branch: true },
     });
 
+    safeRevalidatePath("/admin", "layout");
     safeRevalidatePath("/admin/users");
     safeRevalidatePath("/admin/appointments");
+    safeRevalidatePath("/login");
 
     return {
       success: true,
@@ -213,8 +216,25 @@ export async function updateStaffUserAction(id: string, input: Partial<StaffUser
       include: { branch: true },
     });
 
+    if (session.userId === id && updated.role !== "CUSTOMER") {
+      await issueSessionCookie({
+        userId: updated.id,
+        name: updated.name,
+        email: updated.email,
+        phone: updated.phone,
+        role: updated.role as any,
+        branchId: updated.branchId,
+        branchCode: updated.branch?.code ?? null,
+        branchName: updated.branch?.name ?? null,
+        avatar: updated.avatar,
+        membershipTier: updated.membershipTier,
+      });
+    }
+
+    safeRevalidatePath("/admin", "layout");
     safeRevalidatePath("/admin/users");
     safeRevalidatePath("/admin/appointments");
+    safeRevalidatePath("/login");
 
     return {
       success: true,
