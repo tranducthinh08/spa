@@ -36,6 +36,7 @@ import {
   updateAppointmentHealthNotesAction,
   updateAppointmentStatusAction,
 } from "@/features/appointments/actions/appointment-actions";
+import { TIER_META, TierUpgradeResult } from "@/features/crm/model/membership-tier";
 import { PackageRegistrationModal } from "./package-registration-modal";
 
 interface InspectorProps {
@@ -74,6 +75,9 @@ export function AppointmentInspector({
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [tierUpgradeByAptId, setTierUpgradeByAptId] = useState<
+    Record<string, TierUpgradeResult>
+  >({});
   const [feedback, setFeedback] = useState(appointment?.postSessionFeedback || "");
   const [rating, setRating] = useState(appointment?.rating || 5);
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK_TRANSFER" | "CARD">(
@@ -143,6 +147,18 @@ export function AppointmentInspector({
     if (!res.success) {
       setErrorMsg(res.error || "Không thể cập nhật trạng thái ca trị liệu.");
       return;
+    }
+    if (
+      res.data &&
+      typeof res.data === "object" &&
+      "tierUpgrade" in res.data &&
+      res.data.tierUpgrade?.upgraded
+    ) {
+      const upgradedInfo = res.data.tierUpgrade;
+      setTierUpgradeByAptId((prev) => ({
+        ...prev,
+        [appointment.id]: upgradedInfo,
+      }));
     }
     onRefresh();
   };
@@ -279,6 +295,18 @@ export function AppointmentInspector({
         <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] font-medium flex items-start gap-1.5">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {tierUpgradeByAptId[appointment.id]?.upgraded && (
+        <div className="p-3 rounded-xl bg-gradient-to-r from-[#1B3B2B] to-[#032517] text-[#FED488] border border-[#C5A059] text-[11px] flex items-center gap-2">
+          <Crown className="w-4 h-4 shrink-0" />
+          <div>
+            <strong>Khách vừa thăng hạng!</strong>{" "}
+            {tierUpgradeByAptId[appointment.id].previousTier} →{" "}
+            <strong>{tierUpgradeByAptId[appointment.id].newTier}</strong> (Ưu đãi{" "}
+            {TIER_META[tierUpgradeByAptId[appointment.id].newTier].discountPercent}%)
+          </div>
         </div>
       )}
 
@@ -786,7 +814,15 @@ export function AppointmentInspector({
         isOpen={isRegisterModalOpen}
         onClose={() => setIsRegisterModalOpen(false)}
         appointment={appointment}
-        onSuccess={onRefresh}
+        onSuccess={(tierUpgrade) => {
+          if (tierUpgrade?.upgraded) {
+            setTierUpgradeByAptId((prev) => ({
+              ...prev,
+              [appointment.id]: tierUpgrade,
+            }));
+          }
+          onRefresh();
+        }}
       />
     </div>
   );

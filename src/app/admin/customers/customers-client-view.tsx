@@ -5,6 +5,12 @@ import Link from "next/link";
 import { getCustomersAction } from "@/features/crm/actions/customer-actions";
 import { useRoleContext } from "@/shared/components/role-switcher-bar";
 import { DeleteCustomerModal } from "@/widgets/crm/delete-customer-modal";
+import {
+  TIER_META,
+  getNextTierProgress,
+  normalizeMembershipTier,
+} from "@/features/crm/model/membership-tier";
+import { formatCompactVND } from "@/shared/lib/utils";
 import { Search, Crown, ArrowRight, Phone, Trash2, CheckCircle2 } from "lucide-react";
 
 interface CustomersClientViewProps {
@@ -108,7 +114,14 @@ export function CustomersClientView({
       ) : null}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {customers.map((cust) => {
-          const isRoyal = cust.membershipTier === "ROYAL_VIP";
+          const normalizedTier = normalizeMembershipTier(cust.membershipTier);
+          const tierMeta = TIER_META[normalizedTier];
+          const isRoyal = normalizedTier === "ROYAL_VIP";
+          const progress = getNextTierProgress(
+            normalizedTier,
+            cust.loyaltyPoints ?? 0,
+            cust.totalPaidSpend ?? 0
+          );
           const activePkg = cust.customerPackages?.[0];
 
           return (
@@ -135,14 +148,38 @@ export function CustomersClientView({
                   </div>
 
                   <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      isRoyal
-                        ? "bg-[#FED488] text-[#775A19] border border-[#C5A059]/50"
-                        : "bg-stone-200 text-stone-700"
-                    }`}
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${tierMeta.badgeClass}`}
                   >
-                    {cust.membershipTier}
+                    {tierMeta.label} • -{tierMeta.discountPercent}%
                   </span>
+                </div>
+
+                {/* Tier Progress Mini Indicator */}
+                <div className="mt-3 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between text-[#424843]">
+                    <span>
+                      Chi tiêu: <strong className="text-[#032517]">{formatCompactVND(cust.totalPaidSpend ?? 0)}</strong>
+                    </span>
+                    <span className="text-[#775A19] font-medium">
+                      {progress.isMaxTier
+                        ? "Hạng cao nhất"
+                        : progress.readyForUpgrade
+                        ? `Đủ điều kiện lên ${progress.nextTier}`
+                        : `Tiến độ ${progress.nextTier}: ${progress.overallPercent}%`}
+                    </span>
+                  </div>
+                  <div className="w-full bg-[#F0EDE9] h-1.5 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        isRoyal
+                          ? "bg-[#C5A059]"
+                          : normalizedTier === "GOLD"
+                          ? "bg-amber-500"
+                          : "bg-[#456553]"
+                      }`}
+                      style={{ width: `${progress.overallPercent}%` }}
+                    />
+                  </div>
                 </div>
 
                 {/* Treatment Package Mini Preview */}

@@ -4,13 +4,14 @@ import React, { useState } from "react";
 import { Sparkles, Crown, QrCode, Wallet, CreditCard, ArrowRight, CheckCircle2 } from "lucide-react";
 import { formatVND } from "@/shared/lib/utils";
 import { sellPackageAction } from "@/features/pos/actions/pos-terminal-actions";
+import { TierUpgradeResult } from "@/features/crm/model/membership-tier";
 
 interface PosPackageSalesTerminalProps {
   packageServices: any[];
   customers: any[];
   branches: any[];
   selectedBranch: string;
-  onSaleSuccess: (invoice: any) => void;
+  onSaleSuccess: (invoice: any, tierUpgrade?: TierUpgradeResult | null) => void;
   onRefresh: () => void;
 }
 
@@ -56,7 +57,7 @@ export function PosPackageSalesTerminal({
     });
 
     if (res.success && res.data) {
-      onSaleSuccess(res.data.invoice);
+      onSaleSuccess(res.data.invoice, res.data.tierUpgrade);
       onRefresh();
     } else {
       setErrorMsg(res.error || "Có lỗi xảy ra khi phát hành thẻ liệu trình.");

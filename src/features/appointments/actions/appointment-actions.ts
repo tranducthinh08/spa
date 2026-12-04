@@ -12,6 +12,8 @@ import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
 import { checkBookingConflict } from "@/features/booking/model/conflict-engine";
+import { getTierDiscountPercent } from "@/features/crm/model/membership-tier";
+import { evaluateAndUpgradeCustomerTier } from "@/features/crm/model/membership-tier-evaluator";
 import {
   getVNDateString,
   getVNWeekStart,
@@ -680,12 +682,7 @@ export async function registerPackageAndLinkAction(params: {
     const basePrice = service.packagePrice;
     let discount = Math.min(basePrice, Math.max(0, params.discountAmount || 0));
     if (session.role === "RECEPTIONIST") {
-      const tierPct =
-        customer.membershipTier === "ROYAL_VIP"
-          ? 0.15
-          : customer.membershipTier === "GOLD"
-          ? 0.1
-          : 0.05;
+      const tierPct = getTierDiscountPercent(customer.membershipTier);
       const maxReceptionistDiscount = Math.round(basePrice * tierPct);
       discount = Math.min(discount, maxReceptionistDiscount);
     }
@@ -754,21 +751,31 @@ export async function registerPackageAndLinkAction(params: {
         },
       });
 
-      // 4. Reward loyalty points
+      // 4. Reward loyalty points & evaluate tier upgrade
       await tx.user.update({
         where: { id: customer.id },
         data: { loyaltyPoints: { increment: 200 } },
       });
 
+      const tierUpgrade = await evaluateAndUpgradeCustomerTier(tx, customer.id);
+
       return {
         package: createdPackage,
-        appointment: updatedAppointment,
+        appointment: {
+          ...updatedAppointment,
+          customer: {
+            ...updatedAppointment.customer,
+            membershipTier: tierUpgrade.newTier,
+          },
+        },
         invoice: createdInvoice,
+        tierUpgrade,
       };
     });
 
     safeRevalidatePath("/admin/appointments");
     safeRevalidatePath("/admin/customers");
+    safeRevalidatePath(`/admin/customers/${customer.id}`);
     safeRevalidatePath("/admin/pos");
     safeRevalidatePath("/admin/dashboard");
 

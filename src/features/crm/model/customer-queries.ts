@@ -18,8 +18,9 @@ export async function fetchCustomersForCrm(filters?: {
     ];
   }
 
-  return await prisma.user.findMany({
+  const customers = await prisma.user.findMany({
     where,
+    omit: { password: true },
     include: {
       customerPackages: {
         where: { status: { not: "PENDING_PAYMENT" } },
@@ -40,37 +41,71 @@ export async function fetchCustomersForCrm(filters?: {
     },
     orderBy: { createdAt: "desc" },
   });
+
+  if (customers.length === 0) return [];
+
+  const spendGroups = await prisma.invoice.groupBy({
+    by: ["customerId"],
+    where: {
+      customerId: { in: customers.map((c) => c.id) },
+      status: "PAID",
+    },
+    _sum: { finalAmount: true },
+  });
+
+  const spendByCustomer = new Map<string, number>(
+    spendGroups.map((g) => [g.customerId, g._sum.finalAmount ?? 0])
+  );
+
+  return customers.map((cust) => ({
+    ...cust,
+    totalPaidSpend: spendByCustomer.get(cust.id) ?? 0,
+  }));
 }
 
 export async function fetchCustomerDetailForCrm(id: string) {
-  return await prisma.user.findUnique({
-    where: { id },
-    include: {
-      customerPackages: {
-        where: { status: { not: "PENDING_PAYMENT" } },
-        include: { service: true },
-        orderBy: { createdAt: "desc" },
-      },
-      customerAppointments: {
-        include: {
-          service: true,
-          therapist: true,
-          roomBed: true,
-          invoice: true,
+  const [customer, paidAgg] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id },
+      omit: { password: true },
+      include: {
+        customerPackages: {
+          where: { status: { not: "PENDING_PAYMENT" } },
+          include: { service: true },
+          orderBy: { createdAt: "desc" },
         },
-        orderBy: { startTime: "desc" },
-      },
-      invoices: {
-        orderBy: { createdAt: "desc" },
-        take: 10,
-      },
-      _count: {
-        select: {
-          customerAppointments: true,
-          customerPackages: { where: { status: { not: "PENDING_PAYMENT" } } },
-          invoices: true,
+        customerAppointments: {
+          include: {
+            service: true,
+            therapist: true,
+            roomBed: true,
+            invoice: true,
+          },
+          orderBy: { startTime: "desc" },
+        },
+        invoices: {
+          orderBy: { createdAt: "desc" },
+          take: 10,
+        },
+        _count: {
+          select: {
+            customerAppointments: true,
+            customerPackages: { where: { status: { not: "PENDING_PAYMENT" } } },
+            invoices: true,
+          },
         },
       },
-    },
-  });
+    }),
+    prisma.invoice.aggregate({
+      where: { customerId: id, status: "PAID" },
+      _sum: { finalAmount: true },
+    }),
+  ]);
+
+  if (!customer) return null;
+
+  return {
+    ...customer,
+    totalPaidSpend: paidAgg._sum.finalAmount ?? 0,
+  };
 }

@@ -15,6 +15,7 @@ import { PosCheckoutTerminal } from "@/widgets/pos/pos-checkout-terminal";
 import { PosPackageSalesTerminal } from "@/widgets/pos/pos-package-sales-terminal";
 import { PosInvoiceHistory } from "@/widgets/pos/pos-invoice-history";
 import { PosReceiptModal } from "@/widgets/pos/pos-receipt-modal";
+import { TierUpgradeResult } from "@/features/crm/model/membership-tier";
 
 interface PosClientViewProps {
   initialAppointments: any[];
@@ -57,6 +58,7 @@ export function PosClientView({
   const [invoices, setInvoices] = useState<any[]>(initialInvoices);
   const [loading, setLoading] = useState(false);
   const [selectedReceiptInvoice, setSelectedReceiptInvoice] = useState<any | null>(null);
+  const [selectedTierUpgrade, setSelectedTierUpgrade] = useState<TierUpgradeResult | null>(null);
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
   const [firstMount, setFirstMount] = useState(true);
   const openedInvoiceRef = useRef<string | null>(null);
@@ -106,8 +108,12 @@ export function PosClientView({
     }
   }, [focusInvoiceId, invoices]);
 
-  const handleOpenReceipt = (invoice: any) => {
+  const handleOpenReceipt = (
+    invoice: any,
+    tierUpgrade?: TierUpgradeResult | null
+  ) => {
     setSelectedReceiptInvoice(invoice);
+    setSelectedTierUpgrade(tierUpgrade ?? null);
     setIsReceiptOpen(true);
   };
 
@@ -176,7 +182,9 @@ export function PosClientView({
         <PosCheckoutTerminal
           appointments={appointments}
           initialAppointmentId={focusAppointmentId}
-          onCheckoutSuccess={(inv) => handleOpenReceipt(inv)}
+          onCheckoutSuccess={(inv, tierUpgrade) =>
+            handleOpenReceipt(inv, tierUpgrade)
+          }
           onRefresh={() => loadData(selectedBranch)}
         />
       )}
@@ -187,7 +195,9 @@ export function PosClientView({
           customers={customers}
           branches={branches}
           selectedBranch={selectedBranch}
-          onSaleSuccess={(inv) => handleOpenReceipt(inv)}
+          onSaleSuccess={(inv, tierUpgrade) =>
+            handleOpenReceipt(inv, tierUpgrade)
+          }
           onRefresh={() => loadData(selectedBranch)}
         />
       )}
@@ -204,6 +214,7 @@ export function PosClientView({
         isOpen={isReceiptOpen}
         onClose={() => setIsReceiptOpen(false)}
         invoice={selectedReceiptInvoice}
+        tierUpgrade={selectedTierUpgrade}
       />
     </div>
   );

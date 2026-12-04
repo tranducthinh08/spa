@@ -9,6 +9,12 @@ import {
   fetchCustomerDetailForCrm,
   fetchCustomersForCrm,
 } from "../model/customer-queries";
+import {
+  MembershipTier,
+  TIER_META,
+  isValidMembershipTier,
+} from "../model/membership-tier";
+import { evaluateAndUpgradeCustomerTier } from "../model/membership-tier-evaluator";
 
 export async function getCustomersAction(filters?: {
   search?: string;
@@ -77,6 +83,54 @@ export async function updateCustomerHealthNotesAction(
   }
 }
 
+export async function updateCustomerTierAction(
+  customerId: string,
+  membershipTier: MembershipTier
+) {
+  try {
+    const session = await getCurrentSessionAction();
+    if (!session || !["SUPER_ADMIN", "BRANCH_MANAGER"].includes(session.role)) {
+      return {
+        success: false,
+        error: "Unauthorized: Chỉ Hội Đồng Quản Trị hoặc Giám Đốc Chi Nhánh mới được điều chỉnh hạng hội viên thủ công.",
+      };
+    }
+
+    if (!isValidMembershipTier(membershipTier)) {
+      return { success: false, error: "Hạng hội viên không hợp lệ." };
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id: customerId },
+      select: { id: true, name: true, role: true, membershipTier: true },
+    });
+
+    if (!target || target.role !== "CUSTOMER") {
+      return { success: false, error: "Không tìm thấy hồ sơ thượng khách hợp lệ." };
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: customerId },
+      data: { membershipTier },
+      select: { id: true, name: true, membershipTier: true },
+    });
+
+    safeRevalidatePath("/admin/customers");
+    safeRevalidatePath(`/admin/customers/${customerId}`);
+    safeRevalidatePath("/admin/pos");
+    safeRevalidatePath("/admin/appointments");
+
+    const discountPct = TIER_META[membershipTier].discountPercent;
+    return {
+      success: true,
+      data: updated,
+      message: `Đã cập nhật hạng hội viên của "${updated.name}" thành ${membershipTier} (Ưu đãi ${discountPct}%).`,
+    };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
 export async function buyNewCustomerPackageAction(data: {
   customerId: string;
   serviceId: string;
@@ -119,7 +173,7 @@ export async function buyNewCustomerPackageAction(data: {
     const entropy = crypto.randomBytes(2).toString("hex").toUpperCase();
     const pkgCode = `PKG-${Date.now().toString().slice(-6)}-${entropy}`;
 
-    const createdPackage = await prisma.$transaction(async (tx) => {
+    const txResult = await prisma.$transaction(async (tx) => {
       // 1. Create Package
       const pkg = await tx.customerPackage.create({
         data: {
@@ -149,20 +203,28 @@ export async function buyNewCustomerPackageAction(data: {
         },
       });
 
-      // 3. Loyalty bonus points (+500 pts for buying package)
+      // 3. Loyalty bonus points (+500 pts for buying package) & evaluate tier upgrade
       await tx.user.update({
         where: { id: data.customerId },
         data: { loyaltyPoints: { increment: 500 } },
       });
 
-      return pkg;
+      const tierUpgrade = await evaluateAndUpgradeCustomerTier(tx, data.customerId);
+
+      return { pkg, tierUpgrade };
     });
 
     safeRevalidatePath("/admin/customers");
+    safeRevalidatePath(`/admin/customers/${data.customerId}`);
     safeRevalidatePath("/admin/dashboard");
     safeRevalidatePath("/admin/pos");
+    safeRevalidatePath("/admin/appointments");
 
-    return { success: true, data: createdPackage };
+    return {
+      success: true,
+      data: txResult.pkg,
+      tierUpgrade: txResult.tierUpgrade,
+    };
   } catch (error: any) {
     return { success: false, error: error.message };
   }

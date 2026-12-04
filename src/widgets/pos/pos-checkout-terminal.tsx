@@ -13,11 +13,15 @@ import {
 } from "lucide-react";
 import { formatVND } from "@/shared/lib/utils";
 import { checkoutAppointmentAction } from "@/features/pos/actions/pos-terminal-actions";
+import {
+  TierUpgradeResult,
+  getTierDiscountPercent,
+} from "@/features/crm/model/membership-tier";
 
 interface PosCheckoutTerminalProps {
   appointments: any[];
   initialAppointmentId?: string;
-  onCheckoutSuccess: (invoice: any) => void;
+  onCheckoutSuccess: (invoice: any, tierUpgrade?: TierUpgradeResult | null) => void;
   onRefresh: () => void;
 }
 
@@ -78,14 +82,6 @@ export function PosCheckoutTerminal({
   };
 
   // VIP Discount computation
-  const getTierDiscountPercent = (tier?: string) => {
-    switch (tier) {
-      case "ROYAL_VIP": return 0.15;
-      case "GOLD": return 0.10;
-      default: return 0.05;
-    }
-  };
-
   const isPendingPackagePurchase =
     selectedApt?.customerPackage?.status === "PENDING_PAYMENT";
   const pendingPkgSessions =
@@ -143,7 +139,7 @@ export function PosCheckoutTerminal({
     if (res.success && res.data) {
       setCashReceived(0);
       setCustomDiscount(0);
-      onCheckoutSuccess(res.data.invoice);
+      onCheckoutSuccess(res.data.invoice, res.data.tierUpgrade);
       onRefresh();
     } else {
       setErrorMsg(res.error || "Có lỗi xảy ra khi hoàn tất ca trị liệu.");

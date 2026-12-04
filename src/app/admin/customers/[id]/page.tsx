@@ -10,7 +10,7 @@ import { HeroTreatmentCard } from "@/widgets/crm/hero-treatment-card";
 import { RecoveryTrendChart } from "@/widgets/crm/recovery-trend-chart";
 import { ClinicalSessionLog } from "@/widgets/crm/clinical-session-log";
 import { DeleteCustomerModal } from "@/widgets/crm/delete-customer-modal";
-import { ArrowLeft, RefreshCw, PlusCircle, Trash2 } from "lucide-react";
+import { ArrowLeft, RefreshCw, PlusCircle, Trash2, CheckCircle2 } from "lucide-react";
 
 export default function CustomerDetailPage({
   params,
@@ -23,18 +23,22 @@ export default function CustomerDetailPage({
   const canDelete = ["SUPER_ADMIN", "BRANCH_MANAGER", "RECEPTIONIST"].includes(
     currentPersona.role
   );
+  const canManageTier = ["SUPER_ADMIN", "BRANCH_MANAGER"].includes(
+    currentPersona.role
+  );
 
   const [loading, setLoading] = useState(true);
   const [customer, setCustomer] = useState<any | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [tierNotice, setTierNotice] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     const res = await getCustomerDetailAction(id);
     if (res.success && res.data) {
       setCustomer(res.data);
     }
-    setLoading(false);
+    if (!silent) setLoading(false);
   };
 
   useEffect(() => {
@@ -97,8 +101,23 @@ export default function CustomerDetailPage({
         </div>
       </div>
 
+      {tierNotice && (
+        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{tierNotice}</span>
+        </div>
+      )}
+
       {/* Customer 360 Master Header */}
-      <CustomerMasterHeader customer={customer} />
+      <CustomerMasterHeader
+        key={`${customer.id}-${customer.membershipTier}`}
+        customer={customer}
+        canManageTier={canManageTier}
+        onTierUpdated={(msg) => {
+          if (msg) setTierNotice(msg);
+          loadData(true);
+        }}
+      />
 
       {/* Main Asymmetric Workspace Layout (7 Cols Left - 5 Cols Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

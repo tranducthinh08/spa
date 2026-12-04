@@ -5,12 +5,13 @@ import { Sparkles, X, Crown, ArrowRight, QrCode, Wallet, CreditCard, AlertCircle
 import { formatVND } from "@/shared/lib/utils";
 import { registerPackageAndLinkAction } from "@/features/appointments/actions/appointment-actions";
 import { ModalPortal } from "@/shared/components/modal-portal";
+import { TierUpgradeResult } from "@/features/crm/model/membership-tier";
 
 interface PackageRegistrationModalProps {
   isOpen: boolean;
   onClose: () => void;
   appointment: any;
-  onSuccess: () => void;
+  onSuccess: (tierUpgrade?: TierUpgradeResult | null) => void;
 }
 
 export function PackageRegistrationModal({
@@ -62,7 +63,7 @@ export function PackageRegistrationModal({
     if (res.success) {
       setDiscountAmount(0);
       setErrorMsg(null);
-      onSuccess();
+      onSuccess(res.data?.tierUpgrade ?? null);
       onClose();
     } else {
       setErrorMsg(res.error || "Có lỗi xảy ra khi kích hoạt gói liệu trình.");

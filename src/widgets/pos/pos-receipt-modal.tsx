@@ -1,17 +1,24 @@
 "use client";
 
 import React from "react";
-import { Printer, X, CheckCircle2, QrCode, Sparkles } from "lucide-react";
+import { Printer, X, CheckCircle2, QrCode, Sparkles, Crown } from "lucide-react";
 import { formatVND, formatTimeVN, formatDateVN } from "@/shared/lib/utils";
 import { ModalPortal } from "@/shared/components/modal-portal";
+import { TIER_META, TierUpgradeResult } from "@/features/crm/model/membership-tier";
 
 interface PosReceiptModalProps {
   isOpen: boolean;
   onClose: () => void;
   invoice: any | null;
+  tierUpgrade?: TierUpgradeResult | null;
 }
 
-export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalProps) {
+export function PosReceiptModal({
+  isOpen,
+  onClose,
+  invoice,
+  tierUpgrade,
+}: PosReceiptModalProps) {
   if (!isOpen || !invoice) return null;
 
   const handlePrint = () => {
@@ -119,6 +126,21 @@ export function PosReceiptModal({ isOpen, onClose, invoice }: PosReceiptModalPro
               </div>
             )}
           </div>
+
+          {tierUpgrade?.upgraded && (
+            <div className="p-3 rounded-2xl bg-gradient-to-r from-[#1B3B2B] to-[#032517] text-[#FED488] border border-[#C5A059] flex items-center gap-2.5">
+              <Crown className="w-5 h-5 text-[#FED488] shrink-0" />
+              <div className="text-[11px] leading-snug">
+                <div className="font-bold uppercase tracking-wide">
+                  Chúc Mừng Thăng Hạng Hội Viên!
+                </div>
+                <div className="text-[#FAF7F2]">
+                  {tierUpgrade.previousTier} → <strong>{tierUpgrade.newTier}</strong>{" "}
+                  (Mở khóa ưu đãi {TIER_META[tierUpgrade.newTier].discountPercent}%)
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Bill Items */}
           <div className="space-y-2 pb-3 border-b border-dashed border-stone-300">

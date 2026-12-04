@@ -6,6 +6,8 @@ import { safeRevalidatePath } from "@/shared/lib/safe-revalidate";
 import { getCurrentSessionAction } from "@/features/auth/actions/auth-actions";
 import { completeAppointmentTransaction } from "@/features/appointments/model/complete-session";
 import { resolveBranch } from "@/shared/lib/resolve-branch";
+import { getTierDiscountPercent } from "@/features/crm/model/membership-tier";
+import { evaluateAndUpgradeCustomerTier } from "@/features/crm/model/membership-tier-evaluator";
 
 export async function getPosTerminalDataAction(
   branchId?: string,
@@ -181,12 +183,7 @@ export async function checkoutAppointmentAction(params: {
       : apt.service.singlePrice;
     let safeDiscount = Math.max(0, params.discountAmount || 0);
     if (params.paymentMethod !== "PACKAGE_REDEMPTION" && session.role === "RECEPTIONIST") {
-      const tierPct =
-        apt.customer.membershipTier === "ROYAL_VIP"
-          ? 0.15
-          : apt.customer.membershipTier === "GOLD"
-          ? 0.1
-          : 0.05;
+      const tierPct = getTierDiscountPercent(apt.customer.membershipTier);
       const maxReceptionistDiscount = Math.round(discountBasePrice * tierPct);
       safeDiscount = Math.min(safeDiscount, maxReceptionistDiscount);
     }
@@ -199,6 +196,7 @@ export async function checkoutAppointmentAction(params: {
     safeRevalidatePath("/admin/pos");
     safeRevalidatePath("/admin/appointments");
     safeRevalidatePath("/admin/customers");
+    safeRevalidatePath(`/admin/customers/${apt.customerId}`);
     safeRevalidatePath("/admin/dashboard");
     safeRevalidatePath("/admin/inventory");
 
@@ -240,12 +238,7 @@ export async function sellPackageAction(params: {
     const basePrice = service.packagePrice;
     let discount = Math.min(basePrice, Math.max(0, params.discountAmount || 0));
     if (session.role === "RECEPTIONIST") {
-      const tierPct =
-        customer.membershipTier === "ROYAL_VIP"
-          ? 0.15
-          : customer.membershipTier === "GOLD"
-          ? 0.1
-          : 0.05;
+      const tierPct = getTierDiscountPercent(customer.membershipTier);
       const maxReceptionistDiscount = Math.round(basePrice * tierPct);
       discount = Math.min(discount, maxReceptionistDiscount);
     }
@@ -302,14 +295,24 @@ export async function sellPackageAction(params: {
         data: { loyaltyPoints: { increment: 200 } },
       });
 
+      const tierUpgrade = await evaluateAndUpgradeCustomerTier(tx, customer.id);
+
       return {
         package: createdPackage,
-        invoice: createdInvoice,
+        tierUpgrade,
+        invoice: {
+          ...createdInvoice,
+          customer: {
+            ...createdInvoice.customer,
+            membershipTier: tierUpgrade.newTier,
+          },
+        },
       };
     });
 
     safeRevalidatePath("/admin/pos");
     safeRevalidatePath("/admin/customers");
+    safeRevalidatePath(`/admin/customers/${customer.id}`);
     safeRevalidatePath("/admin/dashboard");
 
     return {

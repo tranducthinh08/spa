@@ -1,6 +1,8 @@
 import crypto from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/shared/lib/prisma";
+import { TierUpgradeResult } from "@/features/crm/model/membership-tier";
+import { evaluateAndUpgradeCustomerTier } from "@/features/crm/model/membership-tier-evaluator";
 
 export interface CompleteSessionParams {
   appointmentId: string;
@@ -32,6 +34,7 @@ export interface SessionCompletionResult {
     commissionAmount: number;
     rate: number;
   };
+  tierUpgrade?: TierUpgradeResult;
   invoice: {
     id: string;
     invoiceNumber: string;
@@ -343,6 +346,8 @@ export async function completeAppointmentTransaction(
         data: { loyaltyPoints: { increment: 250 } },
       });
 
+      const tierUpgrade = await evaluateAndUpgradeCustomerTier(tx, apt.customerId);
+
       return {
         success: true,
         appointmentId: updatedApt.id,
@@ -354,6 +359,7 @@ export async function completeAppointmentTransaction(
           commissionAmount: commissionInfo.commissionAmount,
           rate: commissionInfo.rate,
         },
+        tierUpgrade,
         invoice: {
           id: pkgInvoice.id,
           invoiceNumber: pkgInvoice.invoiceNumber,
@@ -364,7 +370,9 @@ export async function completeAppointmentTransaction(
           paymentMethod: pkgInvoice.paymentMethod,
           createdAt: pkgInvoice.createdAt,
           packageLabel: `Mua Gói ${resolvedPackage.totalSessions} Buổi ${apt.service.name} (Đã gồm Buổi 1)`,
-          customer: pkgInvoice.customer,
+          customer: pkgInvoice.customer
+            ? { ...pkgInvoice.customer, membershipTier: tierUpgrade.newTier }
+            : null,
           branch: pkgInvoice.branch,
         },
       };
@@ -478,6 +486,8 @@ export async function completeAppointmentTransaction(
       data: { loyaltyPoints: { increment: 50 } },
     });
 
+    const tierUpgrade = await evaluateAndUpgradeCustomerTier(tx, apt.customerId);
+
     return {
       success: true,
       appointmentId: updatedApt.id,
@@ -489,6 +499,7 @@ export async function completeAppointmentTransaction(
         commissionAmount: commissionInfo.commissionAmount,
         rate: commissionInfo.rate,
       },
+      tierUpgrade,
       invoice: {
         id: createdInvoice.id,
         invoiceNumber: createdInvoice.invoiceNumber,
@@ -498,7 +509,9 @@ export async function completeAppointmentTransaction(
         finalAmount: createdInvoice.finalAmount,
         paymentMethod: createdInvoice.paymentMethod,
         createdAt: createdInvoice.createdAt,
-        customer: createdInvoice.customer,
+        customer: createdInvoice.customer
+          ? { ...createdInvoice.customer, membershipTier: tierUpgrade.newTier }
+          : null,
         branch: createdInvoice.branch,
         appointment: createdInvoice.appointment,
       },
